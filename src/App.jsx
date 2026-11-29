@@ -542,7 +542,75 @@ export default function App() {
     });
 
     const unsubSewa = onSnapshot(collection(db, 'sewaList'), (snapshot) => {
-      setSewaList(snapshot.docs.map(doc => ({ id: doc.id, docId: doc.id, ...doc.data() })));
+      const rawDocs = snapshot.docs.map(doc => ({ id: doc.id, docId: doc.id, ...doc.data() }));
+
+      // Deduplikasi aman di memori (tanpa menghapus data di Firebase):
+      // Jika ada record dengan tanggal_sewa + lokasi_sewa + nama_penyewa yang sama persis akibat double/triple klik,
+      // utamakan record yang sudah LUNAS / Sudah Transfer / memiliki Bukti Transfer, dan gabungkan catatan/keterangan yang ada.
+      const getRecordPriority = (rec) => {
+        let score = 0;
+        const st = String(rec.status_pembayaran || '').trim();
+        if (st === 'Lunas' || st === 'Sudah Lunas' || st === 'Sudah Transfer') score += 10000;
+        else if (st === 'Menunggu Verifikasi') score += 5000;
+        else if (st === 'Belum Transfer') score += 1000;
+        else if (st === 'Batal') score -= 5000;
+
+        if (rec.bukti_transfer && rec.bukti_transfer !== 'dummy') score += 2000;
+        if (rec.buktiTransferDocUrl) score += 500;
+        if (rec.bukti_transfer_listrik) score += 500;
+        if (rec.buktiTransferListrikDocUrl) score += 200;
+        if (rec.tanggal_transfer) score += 300;
+        if (rec.catatan && String(rec.catatan).trim() !== '' && String(rec.catatan).trim() !== '-') score += 100;
+        if (rec.keterangan && String(rec.keterangan).trim() !== '' && String(rec.keterangan).trim() !== '-') score += 100;
+        if (rec.nomorSuratDispensasi || rec.dispensasiDriveUrl) score += 200;
+        return score;
+      };
+
+      const isNonEmptyField = (val) => val !== undefined && val !== null && String(val).trim() !== '' && String(val).trim() !== '-';
+
+      const groupedMap = new Map();
+      const nonGroupable = [];
+
+      for (const item of rawDocs) {
+        if (item.status_pembayaran === 'Ditutup') {
+          nonGroupable.push(item);
+          continue;
+        }
+        const normDate = normalizeDateString(item.tanggal_sewa);
+        const normLok = String(item.lokasi_sewa || '').trim().toUpperCase();
+        const normNama = String(item.nama_penyewa || '').trim().toUpperCase();
+
+        if (!normDate || !normLok || !normNama || normNama === '-') {
+          nonGroupable.push(item);
+          continue;
+        }
+
+        const dedupKey = `${normDate}||${normLok}||${normNama}`;
+        if (!groupedMap.has(dedupKey)) {
+          groupedMap.set(dedupKey, item);
+        } else {
+          const existing = groupedMap.get(dedupKey);
+          const scoreExisting = getRecordPriority(existing);
+          const scoreNew = getRecordPriority(item);
+
+          const winner = scoreNew > scoreExisting ? { ...item } : { ...existing };
+          const loser = scoreNew > scoreExisting ? existing : item;
+
+          // Gabungkan field penting dari duplikat jika di record utama kosong, agar tidak ada informasi yang hilang
+          if (!isNonEmptyField(winner.catatan) && isNonEmptyField(loser.catatan)) winner.catatan = loser.catatan;
+          if (!isNonEmptyField(winner.keterangan) && isNonEmptyField(loser.keterangan)) winner.keterangan = loser.keterangan;
+          if (!winner.bukti_transfer && loser.bukti_transfer) winner.bukti_transfer = loser.bukti_transfer;
+          if (!winner.buktiTransferDocUrl && loser.buktiTransferDocUrl) winner.buktiTransferDocUrl = loser.buktiTransferDocUrl;
+          if (!winner.bukti_transfer_listrik && loser.bukti_transfer_listrik) winner.bukti_transfer_listrik = loser.bukti_transfer_listrik;
+          if (!winner.buktiTransferListrikDocUrl && loser.buktiTransferListrikDocUrl) winner.buktiTransferListrikDocUrl = loser.buktiTransferListrikDocUrl;
+          if (!winner.nomorSuratDispensasi && loser.nomorSuratDispensasi) winner.nomorSuratDispensasi = loser.nomorSuratDispensasi;
+          if (!winner.dispensasiDriveUrl && loser.dispensasiDriveUrl) winner.dispensasiDriveUrl = loser.dispensasiDriveUrl;
+
+          groupedMap.set(dedupKey, winner);
+        }
+      }
+
+      setSewaList([...Array.from(groupedMap.values()), ...nonGroupable]);
       setDataLoaded(true);
     });
 
@@ -672,6 +740,8 @@ export default function App() {
   };
 
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
+  const [isSubmittingBooking, setIsSubmittingBooking] = useState(false);
+  const isSubmittingBookingRef = useRef(false);
   const [isCustomPicCheckout, setIsCustomPicCheckout] = useState(false);
   const [isCustomPicEdit, setIsCustomPicEdit] = useState(false);
   const [formData, setFormData] = useState({
@@ -1149,6 +1219,36 @@ export default function App() {
     e.preventDefault();
     if (cartLokasi.length === 0) return;
 
+    // Kunci instan (0ms) agar klik ganda/berulang pada tombol submit tidak membuat 2-3 ID sewa
+    if (isSubmittingBookingRef.current) return;
+
+    // Validasi pencegahan duplikat: pastikan fasilitas yang dipilih belum terdaftar aktif pada tanggal tersebut
+    const targetDateNorm = normalizeDateString(selectedDate);
+    const activeOnDate = sewaList.filter(s => {
+      if (s.status_pembayaran === 'Batal') return false;
+      return normalizeDateString(s.tanggal_sewa) === targetDateNorm;
+    });
+
+    const conflictingLokasi = [];
+    for (const loc of cartLokasi) {
+      const targetName = String(loc.nama || '').trim().toUpperCase();
+      const alreadyBooked = activeOnDate.some(s => {
+        const parts = String(s.lokasi_sewa || '').split(',').map(p => p.trim().toUpperCase());
+        if (parts.includes(targetName)) return true;
+        if (Array.isArray(s.detail_lokasi) && s.detail_lokasi.some(d => String(d?.nama || '').trim().toUpperCase() === targetName)) return true;
+        return false;
+      });
+      if (alreadyBooked) conflictingLokasi.push(loc.nama);
+    }
+
+    if (conflictingLokasi.length > 0) {
+      showToast(`Fasilitas ${conflictingLokasi.join(', ')} sudah terdaftar pada tanggal tersebut!`, 'error');
+      return;
+    }
+
+    isSubmittingBookingRef.current = true;
+    setIsSubmittingBooking(true);
+
     const currentDateTime = new Date().toLocaleString('id-ID', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
     const generatedId = `TMR-${Math.floor(10000 + Math.random() * 90000)}`;
     
@@ -1223,6 +1323,9 @@ export default function App() {
       showToast('Reservasi baru berhasil ditambahkan!');
     } catch (error) {
       showToast('Gagal menyimpan reservasi!', 'error');
+    } finally {
+      isSubmittingBookingRef.current = false;
+      setIsSubmittingBooking(false);
     }
   };
 
@@ -3816,9 +3919,11 @@ Terima kasih,
       <CheckoutModal
         isOpen={isCheckoutOpen}
         onClose={() => {
+          if (isSubmittingBooking) return;
           setIsCheckoutOpen(false);
           setIsCustomPicCheckout(false);
         }}
+        isSubmittingBooking={isSubmittingBooking}
         selectedDate={selectedDate}
         cartLokasi={cartLokasi}
         setCartLokasi={setCartLokasi}

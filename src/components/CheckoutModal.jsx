@@ -6,12 +6,14 @@ import {
   Zap, 
   CheckCircle2, 
   AlertCircle, 
-  Save 
+  Save,
+  Loader2
 } from 'lucide-react';
 
 export default function CheckoutModal({
   isOpen,
   onClose,
+  isSubmittingBooking = false,
   selectedDate,
   cartLokasi,
   setCartLokasi,
@@ -300,29 +302,41 @@ export default function CheckoutModal({
         >
           <button
             type="button"
+            disabled={isSubmittingBooking}
             onClick={() => {
+              if (isSubmittingBooking) return;
               setCartLokasi([]);
               onClose();
               setFormData({ namaRombongan: '', picRombongan: '', noWa: '', picKantor: '', keterangan: '', catatan: '', statusPembayaran: 'Belum Transfer', listrikTambahan: false, luasLahan: 50, isGazeboPackage: false });
             }}
-            className="w-1/5 sm:w-auto px-0 sm:px-4 py-4 sm:py-3.5 text-xs sm:text-sm font-bold text-rose-500 bg-rose-50 hover:bg-rose-100 rounded-2xl transition-all duration-200 active:scale-95 flex items-center justify-center flex-col sm:flex-row gap-1"
+            className="w-1/5 sm:w-auto px-0 sm:px-4 py-4 sm:py-3.5 text-xs sm:text-sm font-bold text-rose-500 bg-rose-50 hover:bg-rose-100 rounded-2xl transition-all duration-200 active:scale-95 flex items-center justify-center flex-col sm:flex-row gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
             title="Bersihkan Formulir & Keranjang"
           >
             <Trash2 size={16} /> <span className="hidden sm:inline">Clear</span>
           </button>
           <button
             type="button"
+            disabled={isSubmittingBooking}
             onClick={onClose}
-            className="w-auto flex-1 py-4 sm:py-3.5 text-sm font-bold text-slate-500 bg-slate-100 hover:bg-slate-200 rounded-2xl transition-all duration-200 active:scale-95"
+            className="w-auto flex-1 py-4 sm:py-3.5 text-sm font-bold text-slate-500 bg-slate-100 hover:bg-slate-200 rounded-2xl transition-all duration-200 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             Batal
           </button>
           <button
             type="submit"
             form="booking-form"
-            className="w-auto flex-[2] py-4 sm:py-3.5 text-sm font-black text-white bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-700 hover:to-teal-800 rounded-2xl shadow-[0_8px_20px_-4px_rgba(16,185,129,0.3)] hover:shadow-[0_10px_25px_-4px_rgba(16,185,129,0.4)] transition-all duration-200 flex justify-center items-center active:scale-95"
+            disabled={isSubmittingBooking}
+            className="w-auto flex-[2] py-4 sm:py-3.5 text-sm font-black text-white bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-700 hover:to-teal-800 rounded-2xl shadow-[0_8px_20px_-4px_rgba(16,185,129,0.3)] hover:shadow-[0_10px_25px_-4px_rgba(16,185,129,0.4)] transition-all duration-200 flex justify-center items-center active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed"
           >
-            <Save size={18} className="mr-2"/> Proses {cartLokasi.length} Fasilitas
+            {isSubmittingBooking ? (
+              <>
+                <Loader2 size={18} className="mr-2 animate-spin" /> Menyimpan...
+              </>
+            ) : (
+              <>
+                <Save size={18} className="mr-2"/> Proses {cartLokasi.length} Fasilitas
+              </>
+            )}
           </button>
         </div>
 
