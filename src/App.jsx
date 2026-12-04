@@ -753,6 +753,10 @@ export default function App() {
   const [deletePassword, setDeletePassword] = useState('');
   const [editFormData, setEditFormData] = useState({});
   const [rescheduleData, setRescheduleData] = useState({ tanggal: '', lokasi: '' });
+  const [isEditingTanggalTransfer, setIsEditingTanggalTransfer] = useState(false);
+  const [tempTanggalTransfer, setTempTanggalTransfer] = useState('');
+  const [isEditingTanggalTransferListrik, setIsEditingTanggalTransferListrik] = useState(false);
+  const [tempTanggalTransferListrik, setTempTanggalTransferListrik] = useState('');
 
   const [portalSearchId, setPortalSearchId] = useState('');
   const [portalBooking, setPortalBooking] = useState(null);
@@ -1211,6 +1215,8 @@ export default function App() {
       setSelectedRecord(activeRecord);
       setDetailMode('view');
       setIsCustomPicEdit(false);
+      setIsEditingTanggalTransfer(false);
+      setIsEditingTanggalTransferListrik(false);
       setEditFormData({...activeRecord});
       setRescheduleData({ tanggal: activeRecord.tanggal_sewa, lokasi: activeRecord.lokasi_sewa });
   };
@@ -2890,6 +2896,7 @@ Terima kasih,
           }
 
           setSelectedRecord(prev => ({ ...prev, ...updates }));
+          setEditFormData(prev => ({ ...prev, ...updates }));
           setSewaList(prev => prev.map(item => (item.docId === targetDocId || item.id === targetDocId) ? { ...item, ...updates } : item));
           if (successMsg) showToast(successMsg, 'success');
       } catch (error) {
@@ -3150,7 +3157,42 @@ Terima kasih,
                               {selectedRecord.bukti_transfer_listrik ? (
                                   <div>
                                       <span className="px-2.5 py-1 rounded-md text-[10px] font-bold bg-amber-100 text-amber-700 flex w-max items-center mb-2"><CheckCircle2 size={12} className="mr-1"/> Struk Listrik Tersedia</span>
-                                      {selectedRecord.tanggal_transfer_listrik && <p className="text-[10px] text-amber-800 font-bold mb-2 tracking-wide">Tgl Transfer: {formatTanggalIndo(selectedRecord.tanggal_transfer_listrik)}</p>}
+                                      {isEditingTanggalTransferListrik ? (
+                                          <div className="bg-amber-50/80 border border-amber-300 rounded-2xl p-3 mb-2.5 space-y-2">
+                                              <label className="block text-[9.5px] text-amber-900 font-extrabold uppercase tracking-wider">Edit Tanggal Transfer Listrik</label>
+                                              <input
+                                                  type="date"
+                                                  value={tempTanggalTransferListrik}
+                                                  onChange={(e) => setTempTanggalTransferListrik(e.target.value)}
+                                                  onClick={(e) => { try { if (typeof e.target.showPicker === 'function') e.target.showPicker(); } catch (err) {} }}
+                                                  className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl text-xs font-extrabold text-emerald-950 focus:ring-2 focus:ring-amber-400 focus:border-amber-500 outline-none cursor-pointer"
+                                              />
+                                              <div className="flex gap-2">
+                                                  <button type="button" onClick={() => setIsEditingTanggalTransferListrik(false)} className="flex-1 py-1.5 bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 rounded-xl text-[10px] font-bold transition-all cursor-pointer">Batal</button>
+                                                  <button type="button" onClick={async () => {
+                                                      if (!tempTanggalTransferListrik) {
+                                                          showToast('Pilih tanggal transfer listrik yang valid!', 'error');
+                                                          return;
+                                                      }
+                                                      await handleUpdateRecordInline(selectedRecord, { tanggal_transfer_listrik: tempTanggalTransferListrik }, 'Tanggal transfer listrik berhasil diperbarui!');
+                                                      setIsEditingTanggalTransferListrik(false);
+                                                  }} className="flex-1 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-[10px] font-extrabold shadow-xs flex items-center justify-center gap-1 transition-all cursor-pointer"><Save size={11}/> Simpan</button>
+                                              </div>
+                                          </div>
+                                      ) : (
+                                          <div className="flex items-center justify-between gap-2 bg-amber-50/50 border border-amber-200/70 rounded-xl px-3 py-2 mb-2.5">
+                                              <div>
+                                                  <p className="text-[9px] text-amber-700/80 font-extrabold uppercase tracking-wider">Tanggal Transfer Listrik</p>
+                                                  <p className="text-[11px] text-amber-950 font-extrabold mt-0.5">{selectedRecord.tanggal_transfer_listrik ? formatTanggalIndo(selectedRecord.tanggal_transfer_listrik) : 'Belum diatur'}</p>
+                                              </div>
+                                              <button type="button" onClick={() => {
+                                                  setTempTanggalTransferListrik(normalizeDateString(selectedRecord.tanggal_transfer_listrik || selectedRecord.tanggal_transfer) || getTodayString());
+                                                  setIsEditingTanggalTransferListrik(true);
+                                              }} className="px-2.5 py-1.5 bg-white hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-lg text-[10px] font-extrabold flex items-center gap-1 transition-all shrink-0 cursor-pointer shadow-2xs" title="Ubah Tanggal Transfer Listrik">
+                                                  <Pencil size={10} className="text-amber-600"/> Ubah Tanggal
+                                              </button>
+                                          </div>
+                                      )}
                                       <img src={selectedRecord.bukti_transfer_listrik} alt="Struk Listrik" className="w-full rounded-2xl border border-slate-200 mt-1 mb-3 object-contain max-h-[500px] bg-slate-50 cursor-pointer hover:opacity-90 transition-opacity" onClick={() => setFullScreenImage(selectedRecord.bukti_transfer_listrik)} />
                                       <div className="flex gap-2 mt-2 overflow-x-auto pb-1">
                                           {selectedRecord.buktiTransferListrikDocUrl ? (
@@ -3211,6 +3253,47 @@ Terima kasih,
                          <div className="mb-4">
                             <span className={`px-3 py-1.5 rounded-xl text-[11px] font-extrabold ${getStatusBadgeClass(selectedRecord.status_pembayaran)}`}>{selectedRecord.status_pembayaran}</span>
                          </div>
+                         {(selectedRecord.bukti_transfer || selectedRecord.tanggal_transfer || ['Sudah Transfer', 'Lunas', 'Sudah Lunas', 'Menunggu Verifikasi'].includes(selectedRecord.status_pembayaran)) && (
+                             isEditingTanggalTransfer ? (
+                                 <div className="bg-amber-50/70 border border-amber-300 rounded-2xl p-3 mb-3 space-y-2.5">
+                                     <label className="block text-[10px] text-amber-900 font-extrabold uppercase tracking-wider">Edit Tanggal Transfer</label>
+                                     <input
+                                         type="date"
+                                         value={tempTanggalTransfer}
+                                         onChange={(e) => setTempTanggalTransfer(e.target.value)}
+                                         onClick={(e) => { try { if (typeof e.target.showPicker === 'function') e.target.showPicker(); } catch (err) {} }}
+                                         className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl text-xs font-extrabold text-emerald-950 focus:ring-2 focus:ring-amber-400 focus:border-amber-500 outline-none cursor-pointer"
+                                     />
+                                     <div className="flex gap-2">
+                                         <button type="button" onClick={() => setIsEditingTanggalTransfer(false)} className="flex-1 py-2 bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 rounded-xl text-[11px] font-bold transition-all cursor-pointer">Batal</button>
+                                         <button type="button" onClick={async () => {
+                                             if (!tempTanggalTransfer) {
+                                                 showToast('Pilih tanggal transfer yang valid!', 'error');
+                                                 return;
+                                             }
+                                             await handleUpdateRecordInline(selectedRecord, { tanggal_transfer: tempTanggalTransfer }, 'Tanggal transfer berhasil diperbarui!');
+                                             setIsEditingTanggalTransfer(false);
+                                         }} className="flex-1 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-extrabold shadow-xs flex items-center justify-center gap-1 transition-all cursor-pointer"><Save size={12}/> Simpan Tanggal</button>
+                                     </div>
+                                 </div>
+                             ) : (
+                                 <div className="bg-slate-50 border border-slate-200/80 rounded-2xl p-3 mb-3 flex items-center justify-between gap-2">
+                                     <div>
+                                         <p className="text-[9.5px] text-slate-400 font-extrabold uppercase tracking-wider">Tanggal Transfer</p>
+                                         <p className="text-xs font-extrabold text-emerald-950 mt-0.5 flex items-center gap-1.5">
+                                             <Calendar size={13} className="text-emerald-600 shrink-0" />
+                                             <span>{selectedRecord.tanggal_transfer ? formatTanggalIndo(selectedRecord.tanggal_transfer) : 'Belum diatur'}</span>
+                                         </p>
+                                     </div>
+                                     <button type="button" onClick={() => {
+                                         setTempTanggalTransfer(normalizeDateString(selectedRecord.tanggal_transfer) || getTodayString());
+                                         setIsEditingTanggalTransfer(true);
+                                     }} className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-[10px] font-extrabold flex items-center gap-1 transition-all shrink-0 cursor-pointer shadow-2xs" title="Ubah Tanggal Transfer">
+                                         <Pencil size={11} className="text-amber-600" /> Ubah Tanggal
+                                     </button>
+                                 </div>
+                             )
+                         )}
                          {selectedRecord.status_pembayaran === 'Menunggu Verifikasi' && selectedRecord.bukti_transfer && (
                              <button type="button" onClick={() => handleUpdateRecordInline(selectedRecord, { status_pembayaran: 'Sudah Transfer', akses_upload_listrik: false }, 'Pembayaran berhasil diverifikasi!')} className="w-full bg-emerald-600 text-white font-bold py-3 rounded-xl hover:bg-emerald-700 shadow-md hover:shadow-lg transition-all duration-200 mb-3 flex justify-center items-center"><CheckCircle2 size={16} className="mr-2"/> Verifikasi Valid</button>
                          )}
@@ -3350,6 +3433,12 @@ Terima kasih,
                              </select>
                          )}
                       </div>
+                      )}
+                      {(selectedRecord.bukti_transfer || selectedRecord.tanggal_transfer || ['Sudah Transfer', 'Lunas', 'Sudah Lunas', 'Menunggu Verifikasi'].includes(selectedRecord.status_pembayaran)) && (
+                          <div>
+                              <label className="block text-[10px] font-extrabold text-emerald-950 uppercase tracking-wider mb-1">Tanggal Transfer Pembayaran</label>
+                              <input type="date" value={normalizeDateString(editFormData.tanggal_transfer) || ''} onChange={e => setEditFormData({...editFormData, tanggal_transfer: e.target.value || null})} onClick={(e) => { try { if (e.target.showPicker) e.target.showPicker(); } catch (err) {} }} className="w-full px-4 py-2.5 border border-slate-200 rounded-2xl text-sm focus:ring-4 focus:ring-emerald-500/10 focus:border-emerald-600 outline-none font-semibold text-emerald-950 bg-white cursor-pointer" />
+                          </div>
                       )}
                       <div><label className="block text-[10px] font-extrabold text-emerald-950 uppercase tracking-wider mb-1">Keterangan</label><textarea value={editFormData.keterangan || ''} onChange={e => setEditFormData({...editFormData, keterangan: e.target.value})} rows="2" className="w-full px-4 py-2.5 border border-slate-200 rounded-2xl text-sm focus:ring-4 focus:ring-emerald-500/10 focus:border-emerald-600 outline-none font-semibold text-emerald-950 bg-white" /></div>
                       <div><label className="block text-[10px] font-extrabold text-emerald-950 uppercase tracking-wider mb-1">Catatan Tambahan Sewa (Tenda, Kursi, dll)</label><textarea value={editFormData.catatan || ''} onChange={e => setEditFormData({...editFormData, catatan: e.target.value})} rows="2" className="w-full px-4 py-2.5 border border-slate-200 rounded-2xl text-sm focus:ring-4 focus:ring-emerald-500/10 focus:border-emerald-600 outline-none font-semibold text-emerald-950 bg-white" placeholder="Contoh: Bawa tenda 3x3..." /></div>
