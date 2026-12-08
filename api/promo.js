@@ -1,5 +1,5 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getFirestore, collection, getDocs, query, orderBy } from 'firebase/firestore';
+import { getFirestore, collection, getDocs, query, orderBy, doc as firestoreDoc, getDoc } from 'firebase/firestore';
 import { getAuth, signInWithEmailAndPassword } from 'firebase/auth';
 
 const firebaseConfig = {
@@ -14,6 +14,63 @@ const firebaseConfig = {
 const app = !getApps().length ? initializeApp(firebaseConfig) : getApp();
 const db = getFirestore(app);
 const auth = getAuth(app);
+
+async function ensureApiAuth() {
+    if (auth.currentUser) return;
+    const email = process.env.FIREBASE_API_EMAIL || "api_service@ragunan.com";
+    const password = process.env.FIREBASE_API_PASSWORD || "SandiApiRahasia123!";
+    await signInWithEmailAndPassword(auth, email, password);
+}
+
+function getBaseOrigin(req) {
+    const proto = (req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim();
+    const host = (req.headers['x-forwarded-host'] || req.headers.host || 'fasilitas-tmr.vercel.app').split(',')[0].trim();
+    return `${proto}://${host}`;
+}
+
+function isDataUri(val) {
+    return typeof val === 'string' && val.trim().startsWith('data:');
+}
+
+function isHttpUrl(val) {
+    return typeof val === 'string' && /^https?:\/\//i.test(val.trim());
+}
+
+function stripRawBase64Fields(obj) {
+    const clean = {};
+    for (const [key, val] of Object.entries(obj || {})) {
+        if (isDataUri(val)) {
+            continue;
+        }
+        clean[key] = val;
+    }
+    return clean;
+}
+
+function serveBase64OrRedirect(res, rawVal, safeName) {
+    if (!rawVal || rawVal === 'dummy') {
+        return res.status(404).json({ success: false, message: 'Bukti transfer promo tidak ditemukan' });
+    }
+    if (isHttpUrl(rawVal)) {
+        res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=86400');
+        return res.redirect(302, rawVal.trim());
+    }
+    if (isDataUri(rawVal)) {
+        const match = rawVal.trim().match(/^data:([^;]+);base64,(.+)$/s);
+        if (!match) {
+            return res.status(400).json({ success: false, message: 'Format bukti transfer tidak valid' });
+        }
+        const mimeType = match[1] || 'image/jpeg';
+        const buffer = Buffer.from(match[2], 'base64');
+        const ext = mimeType.includes('pdf') ? 'pdf' : mimeType.includes('png') ? 'png' : mimeType.includes('webp') ? 'webp' : 'jpg';
+
+        res.setHeader('Content-Type', mimeType);
+        res.setHeader('Content-Disposition', `inline; filename="${safeName}.${ext}"`);
+        res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800');
+        return res.status(200).send(buffer);
+    }
+    return res.status(404).json({ success: false, message: 'Format bukti transfer tidak didukung' });
+}
 
 function normalizeDate(dateStr) {
     if (!dateStr) return '';
@@ -44,14 +101,20 @@ function normalizeDate(dateStr) {
     return cleanStr;
 }
 
-function transformPromoDoc(doc) {
+function transformPromoDoc(doc, baseOrigin) {
     const d = doc.data();
-    const buktiUrl = d.buktiTransferUrl || d.bukti_transfer || d.buktiTransferDocUrl || null;
+    const cleanDoc = stripRawBase64Fields(d);
+    const rawBukti = d.buktiTransferUrl || d.bukti_transfer || null;
+    const onDemandUrl = `${baseOrigin}/api/promo?buktiId=${encodeURIComponent(doc.id)}`;
+    const safeBuktiUrl = isDataUri(rawBukti)
+        ? onDemandUrl
+        : (rawBukti || d.buktiTransferDocUrl || null);
 
     const nominalNumeric = d.jumlahTransferNumeric || (typeof d.jumlahTransfer === 'string' ? Number(d.jumlahTransfer.replace(/[^0-9]/g, '')) : Number(d.jumlahTransfer)) || Number(d.totalBiaya || 0) || 0;
     const tgl = normalizeDate(d.tanggalTransfer || d.tanggal_transfer || d.createdAt);
 
     return {
+        ...cleanDoc,
         id: doc.id,
         docId: doc.id,
         source: 'Promo',
@@ -72,11 +135,11 @@ function transformPromoDoc(doc) {
         jumlahTransferNumeric: nominalNumeric,
         tanggal_transfer: tgl,
         tanggalTransfer: tgl,
-        buktiTransferUrl: buktiUrl,
+        bukti_transfer: isDataUri(d.bukti_transfer) ? onDemandUrl : (d.bukti_transfer || safeBuktiUrl),
+        buktiTransferUrl: safeBuktiUrl,
         buktiTransferDocUrl: d.buktiTransferDocUrl || d.pksDriveUrl || null,
         status_pembayaran: d.status || 'Menunggu Verifikasi',
-        keterangan: d.keterangan || d.catatan || '',
-        ...d
+        keterangan: d.keterangan || d.catatan || ''
     };
 }
 
@@ -95,11 +158,22 @@ export default async function handler(req, res) {
 
     try {
         // Login sebagai "Sistem API" agar lolos dari Firebase Rules (request.auth != null)
-        const email = process.env.FIREBASE_API_EMAIL || "api_service@ragunan.com";
-        const password = process.env.FIREBASE_API_PASSWORD || "SandiApiRahasia123!";
-        
-        await signInWithEmailAndPassword(auth, email, password);
+        await ensureApiAuth();
 
+        // Mode On-Demand: Sajikan 1 file bukti transfer promo saja saat tombol "Lihat Bukti" dibuka
+        if (req.query.buktiId) {
+            const targetId = String(req.query.buktiId).trim();
+            const snap = await getDoc(firestoreDoc(db, 'promoList', targetId));
+            if (!snap.exists()) {
+                return res.status(404).json({ success: false, message: 'Data promo tidak ditemukan' });
+            }
+            const d = snap.data();
+            const rawBukti = d.buktiTransferUrl || d.bukti_transfer || d.buktiTransferDocUrl;
+            const safeName = `bukti_promo_${String(targetId).replace(/[^a-zA-Z0-9_-]/g, '')}`;
+            return serveBase64OrRedirect(res, rawBukti, safeName);
+        }
+
+        const baseOrigin = getBaseOrigin(req);
         let querySnapshot;
         try {
             const q = query(collection(db, 'promoList'), orderBy('createdAt', 'desc'));
@@ -110,17 +184,19 @@ export default async function handler(req, res) {
         
         const dateFilter = req.query.date ? normalizeDate(req.query.date) : null;
 
-        let data = querySnapshot.docs.map(transformPromoDoc).filter(Boolean);
+        let data = querySnapshot.docs.map(doc => transformPromoDoc(doc, baseOrigin)).filter(Boolean);
 
         if (dateFilter && dateFilter !== 'semua' && dateFilter !== 'all') {
             data = data.filter(item => item.tanggalTransfer === dateFilter);
         }
 
+        // Edge Cache ringan (30 detik) agar refresh berulang dilayani CDN Vercel tanpa menguras kuota Fast Origin Transfer
+        res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=30, stale-while-revalidate=120');
         res.status(200).json({ success: true, total: data.length, data });
     } catch (error) {
         console.error("Error fetching promo data:", error);
         
-        if (error.message.includes('auth/')) {
+        if (error.message && error.message.includes('auth/')) {
             return res.status(401).json({ 
                 success: false, 
                 error: "Gagal login API. Pastikan Anda sudah membuat akun email dan password ini di Firebase Authentication.",
