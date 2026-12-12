@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, CheckCircle2, Download, Search, X, Loader2, Info, Settings, Save, ArrowLeft, Trash2, Edit, Lock, MapPin, Phone, Layers } from 'lucide-react';
+import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, CheckCircle2, Download, Search, X, Loader2, Info, Settings, Save, ArrowLeft, Trash2, Edit, Lock, MapPin, Phone, Layers, FileSpreadsheet } from 'lucide-react';
 import { db, auth } from './firebase';
 import { collection, onSnapshot, doc, updateDoc, setDoc, getDoc, deleteDoc } from 'firebase/firestore';
 import { signInWithEmailAndPassword } from 'firebase/auth';
@@ -11,6 +11,7 @@ import { saveAs } from 'file-saver';
 import { openKwitansiPrintWindow } from './utils/kwitansiHelper';
 import PromoMapView from './components/PromoMapView';
 import TitikPromoManager from './components/TitikPromoManager';
+import LaporanRekapView from './components/LaporanRekapView';
 import { isPromoOnDate, extractPromoDates } from './utils/promoDateHelper';
 
 // Konversi angka ke teks (Terbilang)
@@ -1025,7 +1026,18 @@ export default function PromoDashboard({ onNavigate }) {
             <p className="text-sm font-semibold text-emerald-700/70 mt-1">Kelola jadwal promosi dan selling pengunjung di area Taman Margasatwa Ragunan.</p>
           </div>
         </div>
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button 
+            type="button"
+            onClick={() => setViewMode(viewMode === 'laporan' ? 'calendar' : 'laporan')}
+            className={`flex items-center gap-2 px-4 py-2 rounded-xl font-bold transition-all border ${
+              viewMode === 'laporan' 
+                ? 'bg-amber-500 text-emerald-950 border-amber-600 shadow-md' 
+                : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200'
+            }`}
+          >
+            <FileSpreadsheet size={18} /> {viewMode === 'laporan' ? 'Kembali ke Kalender' : 'Laporan Promo'}
+          </button>
           <button 
             type="button"
             onClick={() => setViewMode('titik')}
@@ -1063,6 +1075,15 @@ export default function PromoDashboard({ onNavigate }) {
         {isLoading ? (
           <div className="flex items-center justify-center h-full">
             <Loader2 className="animate-spin text-emerald-500" size={40} />
+          </div>
+        ) : viewMode === 'laporan' ? (
+          <div className="max-w-7xl mx-auto w-full pb-12">
+            <LaporanRekapView
+              promoList={promoList}
+              initialReportType="promo"
+              showBackButton={true}
+              onBack={() => setViewMode('calendar')}
+            />
           </div>
         ) : viewMode === 'titik' ? (
           <div className="max-w-7xl mx-auto w-full pb-12">

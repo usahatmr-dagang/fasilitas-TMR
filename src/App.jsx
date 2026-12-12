@@ -51,7 +51,8 @@ import {
   ArrowUp,
   ArrowDown,
   LockOpen,
-  FileSpreadsheet
+  FileSpreadsheet,
+  ClipboardList
 } from 'lucide-react';
 import { db, storage, auth } from './firebase';
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, setDoc, getDoc } from 'firebase/firestore';
@@ -66,6 +67,7 @@ import SyncPembayaran from './SyncPembayaran';
 import SuratDispensasi from './SuratDispensasi';
 import CetakKwitansi from './CetakKwitansi';
 import BackupExcelView from './components/BackupExcelView';
+import LaporanRekapView from './components/LaporanRekapView';
 import PenagihanKegiatanView, { DAFTAR_KEGIATAN_NON_TEMPAT } from './components/PenagihanKegiatanView';
 import CheckoutModal from './components/CheckoutModal';
 import MediaModal from './components/MediaModal';
@@ -480,6 +482,7 @@ export default function App() {
       { id: 'pembayaran', label: 'Keuangan / Pembayaran', icon: CreditCard },
       { id: 'dispensasi', label: 'Surat Dispensasi', icon: FileText },
       { id: 'kwitansi', label: 'Cetak Kwitansi', icon: Printer },
+      { id: 'laporan', label: 'Laporan Rekap', icon: ClipboardList },
       { id: 'backup', label: 'Backup ke Excel', icon: FileSpreadsheet },
       { id: 'master', label: 'Master Data', icon: Settings },
       { id: 'portal', label: 'Tagihan Kegiatan', icon: Wallet }
@@ -3988,6 +3991,18 @@ Terima kasih,
     return <CetakKwitansi onNavigate={(appId) => setActiveApp(appId)} initialSewaList={sewaList} />;
   }
 
+  if (activeApp === 'laporan' && adminUser && !isPortalRoute) {
+    return (
+      <div className="min-h-screen bg-[#f8faf9] px-4 sm:px-6 lg:px-10 py-4">
+        <LaporanRekapView
+          sewaList={sewaList}
+          showBackButton={true}
+          onBack={() => setActiveApp('dashboard')}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="flex h-screen bg-[#F4F7F4] font-sans selection:bg-amber-200 selection:text-emerald-900">
       
@@ -5315,6 +5330,7 @@ Terima kasih,
 
             {!isKp3User && activeTab === 'dispensasi' && <SuratDispensasi onNavigate={setActiveTab} initialSewaList={sewaList} />}
             {!isKp3User && activeTab === 'kwitansi' && <CetakKwitansi onNavigate={setActiveTab} initialSewaList={sewaList} />}
+            {!isKp3User && activeTab === 'laporan' && <LaporanRekapView sewaList={sewaList} showToast={showToast} />}
             {!isKp3User && activeTab === 'backup' && <BackupExcelView sewaList={sewaList} showToast={showToast} />}
 
             {!isKp3User && activeTab === 'master' && renderMasterData()}
