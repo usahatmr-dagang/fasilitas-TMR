@@ -87,7 +87,7 @@ Nama Penyewa / Instansi: ${record.nama_penyewa} ${record.pic_rombongan && record
 Jenis Kegiatan: *${namaKeg}*
 Tanggal Kegiatan: ${formatTanggalPendek(record.tanggal_sewa)}
 Jumlah yang harus dibayar: *${formatRupiah(totalBayar)}*
-${record.batas_pembayaran ? `\nHarap lakukan pembayaran maksimal pada *${formatTanggalIndo(record.batas_pembayaran)}*. Lewat dari batas waktu tersebut, link upload akan tertutup otomatis.` : ''}
+${record.batas_pembayaran ? `\nHarap lakukan pembayaran maksimal pada *${formatTanggalIndo(record.batas_pembayaran)} pukul 23:59 WIB*. Lewat dari batas waktu tersebut, link upload akan tertutup otomatis.` : ''}
 Silahkan lihat detail nomor rekening dan kirim bukti pembayaran melalui link berikut ini:
 https://${window.location.host}/upload/${docIdTarget}
 

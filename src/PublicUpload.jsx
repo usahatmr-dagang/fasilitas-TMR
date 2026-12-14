@@ -3,6 +3,24 @@ import { UploadCloud, CheckCircle2, AlertCircle, Search, ShieldCheck, Zap, Clock
 import { db } from './firebase';
 import { doc, getDoc, updateDoc } from 'firebase/firestore';
 
+const getDeadlineEndOfDay = (dateStr) => {
+  if (!dateStr) return null;
+  const s = String(dateStr).trim();
+  const matchYmd = s.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
+  if (matchYmd) {
+    // Terbuka penuh sepanjang tanggal batas pembayaran hingga 23:59:59.999, tertutup mulai 00:00:00 hari berikutnya
+    return new Date(Number(matchYmd[1]), Number(matchYmd[2]) - 1, Number(matchYmd[3]), 23, 59, 59, 999);
+  }
+  const matchDmy = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+  if (matchDmy) {
+    return new Date(Number(matchDmy[3]), Number(matchDmy[2]) - 1, Number(matchDmy[1]), 23, 59, 59, 999);
+  }
+  const parsed = new Date(s);
+  if (isNaN(parsed.getTime())) return null;
+  parsed.setHours(23, 59, 59, 999);
+  return parsed;
+};
+
 export default function PublicUpload() {
   const [docId, setDocId] = useState('');
   const [bookingData, setBookingData] = useState(null);
@@ -21,16 +39,20 @@ export default function PublicUpload() {
       setTimeLeft('');
       return;
     }
-    const deadlineDate = new Date(bookingData.batas_pembayaran);
-    deadlineDate.setHours(23, 59, 59, 999);
-    
-    const interval = setInterval(() => {
+    const deadlineDate = getDeadlineEndOfDay(bookingData.batas_pembayaran);
+    if (!deadlineDate) {
+      setTimeLeft('');
+      return;
+    }
+
+    const updateTimer = () => {
       const now = new Date().getTime();
       const distance = deadlineDate.getTime() - now;
       if (distance < 0) {
-        clearInterval(interval);
         setTimeLeft('Waktu Habis');
-        return;
+        setErrorMsg('Waktu pembayaran telah habis. Pesanan Anda ditangguhkan. Silakan hubungi Admin TMR untuk perpanjangan waktu.');
+        setBookingData(null);
+        return false;
       }
       const days = Math.floor(distance / (1000 * 60 * 60 * 24));
       const hours = Math.floor((distance % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
@@ -40,6 +62,12 @@ export default function PublicUpload() {
       if (days > 0) timeString += `${days} Hari `;
       timeString += `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
       setTimeLeft(timeString);
+      return true;
+    };
+
+    if (!updateTimer()) return;
+    const interval = setInterval(() => {
+      if (!updateTimer()) clearInterval(interval);
     }, 1000);
     return () => clearInterval(interval);
   }, [bookingData]);
@@ -65,10 +93,11 @@ export default function PublicUpload() {
       
       if (docSnap.exists()) {
         const data = docSnap.data();
+        const deadlineEnd = getDeadlineEndOfDay(data.batas_pembayaran);
         if (data.status_pembayaran === 'Batal') {
           setErrorMsg('PESANAN DIBATALKAN. Anda melebihi batas waktu pembayaran atau pesanan dibatalkan oleh Admin.');
           setBookingData(null);
-        } else if (data.status_pembayaran === 'Belum Transfer' && data.batas_pembayaran && new Date() > new Date(data.batas_pembayaran)) {
+        } else if (data.status_pembayaran === 'Belum Transfer' && deadlineEnd && new Date() > deadlineEnd) {
           setErrorMsg('Waktu pembayaran telah habis. Pesanan Anda ditangguhkan. Silakan hubungi Admin TMR untuk perpanjangan waktu.');
           setBookingData(null);
         } else {
@@ -272,6 +301,13 @@ export default function PublicUpload() {
                   return;
               }
           } else {
+              const currentDeadlineEnd = getDeadlineEndOfDay(currentData.batas_pembayaran);
+              if (currentData.status_pembayaran === 'Belum Transfer' && currentDeadlineEnd && new Date() > currentDeadlineEnd) {
+                  setErrorMsg('Waktu pembayaran telah habis. Pesanan Anda ditangguhkan. Silakan hubungi Admin TMR untuk perpanjangan waktu.');
+                  setBookingData(null);
+                  setIsLoading(false);
+                  return;
+              }
               if (currentData.status_pembayaran === 'Sudah Transfer' || currentData.status_pembayaran === 'Lunas' || currentData.status_pembayaran === 'Sudah Lunas' || currentData.status_pembayaran === 'Menunggu Verifikasi') {
                   setErrorMsg('Bukti transfer sudah diunggah sebelumnya. Menunggu verifikasi admin.');
                   setIsLoading(false);
@@ -315,7 +351,12 @@ export default function PublicUpload() {
     if (!dateStr) return '-';
     try {
       const options = { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' };
-      return new Date(dateStr).toLocaleDateString('id-ID', options);
+      const matchYmd = String(dateStr).trim().match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
+      const dt = matchYmd
+        ? new Date(Number(matchYmd[1]), Number(matchYmd[2]) - 1, Number(matchYmd[3]))
+        : new Date(dateStr);
+      if (isNaN(dt.getTime())) return dateStr;
+      return dt.toLocaleDateString('id-ID', options);
     } catch {
       return dateStr;
     }

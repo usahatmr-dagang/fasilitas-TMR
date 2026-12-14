@@ -154,6 +154,16 @@ const normalizeDateString = (dateStr) => {
   return s;
 };
 
+const isBatasPembayaranExpired = (dateStr) => {
+  if (!dateStr) return false;
+  const norm = normalizeDateString(dateStr);
+  if (!norm || !/^\d{4}-\d{2}-\d{2}$/.test(norm)) return false;
+  const [year, month, day] = norm.split('-').map(Number);
+  // Berlaku penuh sepanjang tanggal batas pembayaran hingga pukul 23:59:59.999; baru kedaluwarsa mulai 00:00 hari berikutnya
+  const deadlineEnd = new Date(year, month - 1, day, 23, 59, 59, 999);
+  return new Date() > deadlineEnd;
+};
+
 const formatTanggalIndo = (dateStr) => {
   if (!dateStr) return '-';
   try {
@@ -1358,7 +1368,7 @@ ID Transaksi: *${selectedRecord.id_sewa}*
 Nama Penyewa / Instansi: ${selectedRecord.nama_penyewa} ${selectedRecord.pic_rombongan !== '-' && selectedRecord.pic_rombongan !== selectedRecord.nama_penyewa ? `(${selectedRecord.pic_rombongan})` : ''}
 Jenis Kegiatan: *${selectedRecord.kegiatan || selectedRecord.lokasi_sewa}*
 Tanggal Kegiatan: ${formatTanggalPendek(selectedRecord.tanggal_sewa)}${rincianBiayaText}
-${selectedRecord.batas_pembayaran ? `\nHarap lakukan pembayaran maksimal pada *${formatTanggalIndo(selectedRecord.batas_pembayaran)}*. Lewat dari batas waktu tersebut, link upload akan tertutup otomatis.` : ''}
+${selectedRecord.batas_pembayaran ? `\nHarap lakukan pembayaran maksimal pada *${formatTanggalIndo(selectedRecord.batas_pembayaran)} pukul 23:59 WIB*. Lewat dari batas waktu tersebut, link upload akan tertutup otomatis.` : ''}
 Silahkan lihat detail nomor rekening dan kirim bukti pembayaran melalui link berikut ini:
 https://${window.location.host}/upload/${selectedRecord.docId}
 
@@ -1369,7 +1379,7 @@ ID Sewa: *${selectedRecord.id_sewa}*
 Nama Penyewa: ${selectedRecord.nama_penyewa} ${selectedRecord.pic_rombongan !== '-' && selectedRecord.pic_rombongan !== selectedRecord.nama_penyewa ? `(${selectedRecord.pic_rombongan})` : ''}
 Lokasi Sewa: ${selectedRecord.lokasi_sewa}${luasText}
 Tanggal Sewa: ${formatTanggalPendek(selectedRecord.tanggal_sewa)}${rincianBiayaText}
-${selectedRecord.batas_pembayaran ? `\nHarap lakukan pembayaran maksimal pada *${formatTanggalIndo(selectedRecord.batas_pembayaran)}*. Lewat dari batas waktu tersebut, link upload akan tertutup otomatis.` : ''}
+${selectedRecord.batas_pembayaran ? `\nHarap lakukan pembayaran maksimal pada *${formatTanggalIndo(selectedRecord.batas_pembayaran)} pukul 23:59 WIB*. Lewat dari batas waktu tersebut, link upload akan tertutup otomatis.` : ''}
 Silahkan lihat detail nomor rekening dan kirim bukti pembayaran melalui link berikut ini:
 https://${window.location.host}/upload/${selectedRecord.docId}
 
@@ -2990,7 +3000,7 @@ Terima kasih,
              {detailMode === 'view' && (
                   <>
                       {selectedRecord.status_pembayaran === 'Belum Transfer' && (
-                          selectedRecord.batas_pembayaran && new Date() > new Date(selectedRecord.batas_pembayaran) ? (
+                          isBatasPembayaranExpired(selectedRecord.batas_pembayaran) ? (
                               <div className="bg-rose-50 border border-rose-200 rounded-3xl p-4 mb-4 text-center">
                                   <p className="text-[10px] font-black text-rose-800 uppercase tracking-widest mb-3">Pesanan Kedaluwarsa</p>
                                   <div className="flex gap-2">
