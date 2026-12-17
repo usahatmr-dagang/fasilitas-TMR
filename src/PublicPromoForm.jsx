@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { UploadCloud, CheckCircle2, ChevronRight, Store, ArrowLeft, Loader2, Calendar, FileText, Banknote, MapPin, AlertCircle, ShieldCheck, RefreshCw } from 'lucide-react';
+import { UploadCloud, CheckCircle2, ChevronRight, Store, ArrowLeft, Loader2, Calendar, FileText, Banknote, MapPin, AlertCircle, ShieldCheck, RefreshCw, Copy } from 'lucide-react';
 import { db } from './firebase';
 import { collection, addDoc, doc, getDoc } from 'firebase/firestore';
 
@@ -28,6 +28,14 @@ export default function PublicPromoForm() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
   const [error, setError] = useState('');
+  const [copiedField, setCopiedField] = useState('');
+
+  const handleCopyText = (text, fieldKey) => {
+    if (!text) return;
+    navigator.clipboard.writeText(String(text));
+    setCopiedField(fieldKey);
+    setTimeout(() => setCopiedField(''), 2000);
+  };
 
   // State Keamanan Captcha Mudah & Honeypot Anti-Bot
   const [captchaNum1, setCaptchaNum1] = useState(() => getRandomEasyNum());
@@ -479,6 +487,46 @@ export default function PublicPromoForm() {
                     <span>Total Nominal Transfer</span>
                     <span>{formatRupiah(grandTotal)}</span>
                   </div>
+                </div>
+              </div>
+
+              {/* Informasi Rekening Resmi Bank Jakarta */}
+              <div className="bg-sky-50 border border-sky-100 rounded-2xl p-5 text-center">
+                <p className="text-xs font-bold text-sky-800 mb-3">Silahkan transfer tagihan ke rekening resmi berikut:</p>
+                <div className="bg-white border border-sky-200 rounded-xl p-4 text-left shadow-sm w-full">
+                  <p className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">Bank Tujuan</p>
+                  <p className="font-black text-sky-950 text-base mb-2">BANK JAKARTA (Cabang Pondok Labu)</p>
+
+                  <p className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">Atas Nama</p>
+                  <p className="font-bold text-slate-800 mb-2">TM Ragunan Penerimaan BLUD</p>
+
+                  <p className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">Nomor Rekening</p>
+                  <div className="flex items-center justify-between bg-slate-50 rounded-lg p-3 border border-slate-200 mt-1">
+                    <p className="font-mono font-bold text-xl text-slate-800 tracking-widest select-all">40142700918</p>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyText('40142700918', 'rekening')}
+                      className="flex items-center gap-1.5 bg-sky-100 hover:bg-sky-200 text-sky-700 px-3 py-2 rounded-md font-bold text-xs transition-colors cursor-pointer"
+                    >
+                      <Copy size={14} /> {copiedField === 'rekening' ? 'Tersalin!' : 'Salin'}
+                    </button>
+                  </div>
+
+                  {grandTotal > 0 && (
+                    <>
+                      <p className="text-[10px] uppercase font-bold text-slate-500 tracking-wider mt-3">Nominal Transfer</p>
+                      <div className="flex items-center justify-between bg-slate-50 rounded-lg p-3 border border-slate-200 mt-1">
+                        <p className="font-mono font-bold text-xl text-emerald-700 tracking-widest select-all">{formatRupiah(grandTotal)}</p>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(grandTotal, 'nominal')}
+                          className="flex items-center gap-1.5 bg-emerald-100 hover:bg-emerald-200 text-emerald-700 px-3 py-2 rounded-md font-bold text-xs transition-colors cursor-pointer"
+                        >
+                          <Copy size={14} /> {copiedField === 'nominal' ? 'Tersalin!' : 'Salin'}
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
 
