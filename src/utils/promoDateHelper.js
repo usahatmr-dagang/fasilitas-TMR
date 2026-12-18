@@ -382,39 +382,170 @@ export const getPromoMaxRequestedTitikQty = (promo, targetDates = []) => {
   return Math.max(1, maxQty);
 };
 
-// Helper: Normalisasi alokasi pemecahan titik per promo (kompatibel dengan titikIds lama maupun titikAllocations baru)
-// Output: [{ titikId: 'TP-009', qty: 3 }, { titikId: 'TP-043', qty: 1 }]
+// Helper: Format tampilan gabungan Nama Produk & Nama Perusahaan/CV agar tidak tertukar
+// Contoh: "Es Potong Singapore (Es pot dhorid)" — jika sama persis tampilkan sekali saja
+export const formatPromoDisplayName = (brand = '', produk = '') => {
+  const b = String(brand || '').trim();
+  const p = String(produk || '').trim();
+  if (!b && !p) return 'Promo';
+  if (!b) return p;
+  if (!p) return b;
+  if (b.toLowerCase() === p.toLowerCase()) return p;
+  return `${p} (${b})`;
+};
+
+// Helper: Mengambil peta jumlah titik yang diajukan per tanggal { 'YYYY-MM-DD': qty }
+// Mendukung skenario variasi jumlah titik per hari (misal: tgl 1,2,5 = 1 titik; tgl 3,4 = 2 titik)
+export const getPromoDateQtyMap = (promo, targetDates = []) => {
+  const result = {};
+  if (!promo) return result;
+  const dates = Array.isArray(targetDates) && targetDates.length > 0
+    ? [...new Set(targetDates.map(normalizeDateToYMD).filter(Boolean))].sort()
+    : extractPromoDates(promo);
+
+  dates.forEach(dStr => {
+    const q = getPromoRequestedTitikQty(promo, dStr);
+    result[dStr] = Math.max(1, q || 1);
+  });
+  return result;
+};
+
+// Helper: Cek apakah sebuah promo memiliki variasi jumlah titik antar tanggal (misal ada yg 1 titik dan ada yg 2 titik)
+export const hasVariableTitikPerDate = (dateQtyMap = {}) => {
+  const values = Object.values(dateQtyMap);
+  if (values.length <= 1) return false;
+  return new Set(values).size > 1;
+};
+
+// Helper: Ringkasan jadwal berderet berdasarkan jumlah titik per hari
+// Jika sama semua -> "25-27 Desember 2026"
+// Jika beda per hari -> "1-2, 5 Jan 2027 (1 titik) • 3-4 Jan 2027 (2 titik)"
+export const formatPerDateQtySummary = (dateQtyMap = {}) => {
+  const entries = Object.entries(dateQtyMap).filter(([, qty]) => qty > 0);
+  if (entries.length === 0) return '-';
+
+  const byQty = new Map();
+  entries.forEach(([dStr, qty]) => {
+    if (!byQty.has(qty)) byQty.set(qty, []);
+    byQty.get(qty).push(dStr);
+  });
+
+  if (byQty.size === 1) {
+    const [dates] = byQty.values();
+    return formatDatesSummary(dates);
+  }
+
+  return Array.from(byQty.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([qty, dates]) => `${formatDatesSummary(dates)} (${qty} titik)`)
+    .join(' • ');
+};
+
+// Helper: Tanggal efektif untuk 1 baris alokasi (jika alloc.dates kosong -> seluruh promoDates)
+export const getAllocationEffectiveDates = (alloc, promoDates = []) => {
+  const baseDates = Array.isArray(promoDates) ? promoDates : [];
+  if (alloc && Array.isArray(alloc.dates) && alloc.dates.length > 0) {
+    const norm = [...new Set(alloc.dates.map(normalizeDateToYMD).filter(Boolean))].sort();
+    if (baseDates.length > 0) {
+      const baseSet = new Set(baseDates);
+      return norm.filter(d => baseSet.has(d));
+    }
+    return norm;
+  }
+  return baseDates;
+};
+
+// Helper: Normalisasi alokasi pemecahan titik per promo (kompatibel dengan titikIds lama maupun titikAllocations baru + dates opsional)
+// Output: [{ titikId: 'TP-009', qty: 3, dates: null | ['2027-01-03', '2027-01-04'] }]
 export const getPromoTitikAllocations = (promo, validTitikIds = null) => {
   if (!promo) return [];
-  const merged = new Map();
+  const list = [];
 
   if (Array.isArray(promo.titikAllocations) && promo.titikAllocations.length > 0) {
+    const merged = new Map();
     promo.titikAllocations.forEach(item => {
       if (!item || !item.titikId) return;
       const tId = String(item.titikId).trim();
       if (!tId) return;
       if (validTitikIds && !validTitikIds.has(tId)) return;
       const qty = Math.max(1, parseInt(item.qty, 10) || 1);
-      merged.set(tId, (merged.get(tId) || 0) + qty);
-    });
-  } else {
-    let rawIds = [];
-    if (Array.isArray(promo.titikIds) && promo.titikIds.length > 0) {
-      rawIds = promo.titikIds.filter(Boolean);
-    } else if (promo.titikId) {
-      rawIds = [promo.titikId];
-    }
-    rawIds.forEach(id => {
-      const tId = String(id).trim();
-      if (!tId) return;
-      if (validTitikIds && !validTitikIds.has(tId)) return;
-      if (!merged.has(tId)) {
-        merged.set(tId, 1);
+      const normDates = Array.isArray(item.dates) && item.dates.length > 0
+        ? [...new Set(item.dates.map(normalizeDateToYMD).filter(Boolean))].sort()
+        : null;
+      const key = `${tId}::${normDates ? normDates.join(',') : 'ALL'}`;
+      if (merged.has(key)) {
+        merged.get(key).qty += qty;
+      } else {
+        merged.set(key, { titikId: tId, qty, dates: normDates });
       }
     });
+    return Array.from(merged.values());
   }
 
-  return Array.from(merged.entries()).map(([titikId, qty]) => ({ titikId, qty }));
+  let rawIds = [];
+  if (Array.isArray(promo.titikIds) && promo.titikIds.length > 0) {
+    rawIds = promo.titikIds.filter(Boolean);
+  } else if (promo.titikId) {
+    rawIds = [promo.titikId];
+  }
+  const seen = new Set();
+  rawIds.forEach(id => {
+    const tId = String(id).trim();
+    if (!tId || seen.has(tId)) return;
+    if (validTitikIds && !validTitikIds.has(tId)) return;
+    seen.add(tId);
+    list.push({ titikId: tId, qty: 1, dates: null });
+  });
+
+  return list;
+};
+
+// Helper: Hitung sisa kuota titik per tanggal yang belum ditempatkan
+export const getRemainingDateQtyMap = (promo, upcomingDates = [], validTitikIds = null) => {
+  const requestedMap = getPromoDateQtyMap(promo, upcomingDates);
+  const allocs = getPromoTitikAllocations(promo, validTitikIds);
+  const allocatedMap = {};
+  const remainingMap = {};
+
+  Object.keys(requestedMap).forEach(dStr => {
+    allocatedMap[dStr] = 0;
+  });
+
+  allocs.forEach(alloc => {
+    const effDates = getAllocationEffectiveDates(alloc, Object.keys(requestedMap));
+    effDates.forEach(dStr => {
+      if (allocatedMap[dStr] !== undefined) {
+        allocatedMap[dStr] += alloc.qty;
+      }
+    });
+  });
+
+  Object.keys(requestedMap).forEach(dStr => {
+    remainingMap[dStr] = Math.max(0, requestedMap[dStr] - (allocatedMap[dStr] || 0));
+  });
+
+  const remainingDates = Object.keys(remainingMap).filter(d => remainingMap[d] > 0).sort();
+  const maxRemainingQty = remainingDates.reduce((m, d) => Math.max(m, remainingMap[d]), 0);
+  const minRemainingQtyOnPendingDates = remainingDates.length > 0
+    ? remainingDates.reduce((m, d) => Math.min(m, remainingMap[d]), Infinity)
+    : 0;
+  const totalRequestedSlotDays = Object.values(requestedMap).reduce((s, q) => s + q, 0);
+  const totalAllocatedSlotDays = Object.keys(requestedMap).reduce(
+    (s, d) => s + Math.min(requestedMap[d], allocatedMap[d] || 0),
+    0
+  );
+
+  return {
+    requestedMap,
+    allocatedMap,
+    remainingMap,
+    remainingDates,
+    maxRemainingQty,
+    minRemainingQtyOnPendingDates,
+    totalRequestedSlotDays,
+    totalAllocatedSlotDays,
+    hasRemaining: remainingDates.length > 0
+  };
 };
 
 // Helper: Total jumlah titik/slot yang sudah ditempatkan dari seluruh pecahan
@@ -423,18 +554,42 @@ export const getTotalAllocatedQty = (promo, validTitikIds = null) => {
 };
 
 // Helper: Membangun payload Firestore yang sinkron antara titikAllocations, titikIds, dan titikId
-export const buildTitikAllocationPayload = (allocations = []) => {
+export const buildTitikAllocationPayload = (allocations = [], allPromoDates = []) => {
+  const allDatesSorted = Array.isArray(allPromoDates) && allPromoDates.length > 0
+    ? [...new Set(allPromoDates.map(normalizeDateToYMD).filter(Boolean))].sort()
+    : [];
+
   const merged = new Map();
   (allocations || []).forEach(item => {
     if (!item || !item.titikId) return;
     const tId = String(item.titikId).trim();
     const qty = parseInt(item.qty, 10) || 0;
     if (!tId || qty <= 0) return;
-    merged.set(tId, (merged.get(tId) || 0) + qty);
+
+    let normDates = Array.isArray(item.dates) && item.dates.length > 0
+      ? [...new Set(item.dates.map(normalizeDateToYMD).filter(Boolean))].sort()
+      : null;
+
+    // Jika tanggal yang dipilih sama persis dengan seluruh tanggal promo, simpan tanpa field dates agar ringkas
+    if (
+      normDates &&
+      allDatesSorted.length > 0 &&
+      normDates.length === allDatesSorted.length &&
+      normDates.every((d, i) => d === allDatesSorted[i])
+    ) {
+      normDates = null;
+    }
+
+    const key = `${tId}::${normDates ? normDates.join(',') : 'ALL'}`;
+    if (merged.has(key)) {
+      merged.get(key).qty += qty;
+    } else {
+      merged.set(key, normDates ? { titikId: tId, qty, dates: normDates } : { titikId: tId, qty });
+    }
   });
 
-  const normalized = Array.from(merged.entries()).map(([titikId, qty]) => ({ titikId, qty }));
-  const titikIds = normalized.map(a => a.titikId);
+  const normalized = Array.from(merged.values());
+  const titikIds = [...new Set(normalized.map(a => a.titikId))];
   return {
     titikAllocations: normalized,
     titikIds,

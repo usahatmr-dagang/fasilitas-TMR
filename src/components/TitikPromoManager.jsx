@@ -60,10 +60,11 @@ const computeAllocationForDate = (promoList, dateYMD, titikList) => {
   activePromos.forEach(promo => {
     const allocs = getPromoTitikAllocations(promo, validTitikIds);
     if (allocs.length > 0) {
-      allocs.forEach(({ titikId, qty }) => {
-        if (!occupied.has(titikId)) {
-          occupied.add(titikId);
-          allocation[titikId] = { ...promo, _allocatedQtyAtTitik: qty, _allocationCount: allocs.length };
+      allocs.forEach(alloc => {
+        const appliesOnDate = !alloc.dates || alloc.dates.length === 0 || alloc.dates.includes(dateYMD);
+        if (appliesOnDate && !occupied.has(alloc.titikId)) {
+          occupied.add(alloc.titikId);
+          allocation[alloc.titikId] = { ...promo, _allocatedQtyAtTitik: alloc.qty, _allocationCount: allocs.length };
         }
       });
     }

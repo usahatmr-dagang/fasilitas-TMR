@@ -54,6 +54,12 @@ import {
   getPromoTitikAllocations,
   getTotalAllocatedQty,
   buildTitikAllocationPayload,
+  formatPromoDisplayName,
+  getPromoDateQtyMap,
+  hasVariableTitikPerDate,
+  formatPerDateQtySummary,
+  getAllocationEffectiveDates,
+  getRemainingDateQtyMap,
   hasPromoBannerOnDate,
   getPromoBannerCountOnDate,
   formatDatesSummary,
@@ -99,14 +105,16 @@ const computeAllocationForDate = (promoList, dateYMD, titikList) => {
   const validTitikIds = new Set(titikList.map(t => t.id));
 
   activePromos.forEach(promo => {
-    const explicitIds = getExplicitTitikIds(promo, validTitikIds);
-    if (explicitIds.length > 0) {
+    const allocs = getPromoTitikAllocations(promo, validTitikIds);
+    if (allocs.length > 0) {
       const assigned = [];
-      explicitIds.forEach(tId => {
-        if (!occupied.has(tId)) {
-          occupied.add(tId);
-          allocation[tId] = promo;
-          assigned.push(tId);
+      allocs.forEach(alloc => {
+        // Hanya tempati titik pada dateYMD jika alokasi berlaku untuk tanggal tersebut
+        const appliesOnDate = !alloc.dates || alloc.dates.length === 0 || alloc.dates.includes(dateYMD);
+        if (appliesOnDate && !occupied.has(alloc.titikId)) {
+          occupied.add(alloc.titikId);
+          allocation[alloc.titikId] = promo;
+          assigned.push(alloc.titikId);
         }
       });
       if (assigned.length > 0) {
@@ -253,7 +261,7 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
     return computeAllocationForDate(promoList, selectedDate, titikList);
   }, [promoList, selectedDate, titikList]);
 
-  // 2b. DAFTAR PROMO MENDATANG YANG SUDAH DITEMPATKAN PER TITIK (UNTUK LABEL LANGSUNG DI PETA + INFO PECAHAN)
+  // 2b. DAFTAR PROMO MENDATANG YANG SUDAH DITEMPATKAN PER TITIK (UNTUK LABEL LANGSUNG DI PETA + INFO PECAHAN PER TANGGAL)
   const assignedUpcomingByTitik = useMemo(() => {
     const todayYMD = getTodayStr();
     const validTitikIds = new Set(titikList.map(t => t.id));
@@ -267,27 +275,43 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
       const upcomingDates = extractPromoDates(promo).filter(dStr => dStr >= todayYMD);
       if (upcomingDates.length === 0) return;
 
+      const dateQtyMap = getPromoDateQtyMap(promo, upcomingDates);
+      const isVariablePerDate = hasVariableTitikPerDate(dateQtyMap);
       const totalRequestedQty = getPromoMaxRequestedTitikQty(promo, upcomingDates);
       const totalAllocatedQty = allocs.reduce((sum, a) => sum + a.qty, 0);
+      const displayName = formatPromoDisplayName(promo.namaPerusahaan, promo.namaProduk);
+
       const splitSummary = allocs
-        .map(a => `${titikNameById.get(a.titikId) || a.titikId}: ${a.qty} titik`)
+        .map(a => {
+          const effDates = getAllocationEffectiveDates(a, upcomingDates);
+          const standLabel = titikNameById.get(a.titikId) || a.titikId;
+          const dateNote = a.dates && a.dates.length > 0 && effDates.length !== upcomingDates.length
+            ? ` [${formatDatesSummary(effDates)}]`
+            : '';
+          return `${standLabel}: ${a.qty} titik${dateNote}`;
+        })
         .join(', ');
 
-      allocs.forEach(({ titikId, qty }) => {
+      allocs.forEach((alloc) => {
+        const effDates = getAllocationEffectiveDates(alloc, upcomingDates);
+        if (effDates.length === 0) return;
+
         const entry = {
           id: promo.id,
-          titikId,
-          qty,
+          titikId: alloc.titikId,
+          qty: alloc.qty,
           totalRequestedQty,
           totalAllocatedQty,
+          isVariablePerDate,
           isSplit: allocs.length > 1 || totalRequestedQty > 1,
           splitSummary,
           allocations: allocs,
           produk: promo.namaProduk || promo.namaPerusahaan || 'Promo',
           brand: promo.namaPerusahaan || '',
-          dates: upcomingDates,
-          dateSummary: formatDatesSummary(upcomingDates),
-          isActiveOnSelectedDate: upcomingDates.includes(selectedDate),
+          displayName,
+          dates: effDates,
+          dateSummary: formatDatesSummary(effDates),
+          isActiveOnSelectedDate: effDates.includes(selectedDate),
           hasBanner: Boolean(
             promo.hasBanner ||
             (parseInt(promo.jumlahBanner, 10) > 0) ||
@@ -297,8 +321,8 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
           rawPromo: promo
         };
 
-        if (!map[titikId]) map[titikId] = [];
-        map[titikId].push(entry);
+        if (!map[alloc.titikId]) map[alloc.titikId] = [];
+        map[alloc.titikId].push(entry);
       });
     });
 
@@ -309,7 +333,7 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
     return map;
   }, [promoList, titikList, selectedDate]);
 
-  // 2c. ANTREAN PROMO MENDATANG YANG BELUM DITEMPATKAN (ATAU MASIH KURANG TITIK PECAHANNYA)
+  // 2c. ANTREAN PROMO MENDATANG YANG BELUM DITEMPATKAN (MENDUKUNG VARIASI JUMLAH TITIK PER TANGGAL)
   const unassignedUpcomingPromos = useMemo(() => {
     const todayYMD = getTodayStr();
     const validTitikIds = new Set(titikList.map(t => t.id));
@@ -321,28 +345,49 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
       if (upcomingDates.length === 0) return;
 
       const allocations = getPromoTitikAllocations(promo, validTitikIds);
-      const assignedIds = allocations.map(a => a.titikId);
-      const allocatedQty = allocations.reduce((sum, a) => sum + a.qty, 0);
+      const assignedIds = [...new Set(allocations.map(a => a.titikId))];
       const requestedQty = getPromoMaxRequestedTitikQty(promo, upcomingDates);
-      const remainingQty = Math.max(0, requestedQty - allocatedQty);
+      const remInfo = getRemainingDateQtyMap(promo, upcomingDates, validTitikIds);
 
-      if (remainingQty > 0) {
+      if (remInfo.hasRemaining) {
+        const isVariablePerDate = hasVariableTitikPerDate(remInfo.requestedMap);
+        const perDateScheduleSummary = formatPerDateQtySummary(remInfo.requestedMap);
+        const remainingDateSummary = formatPerDateQtySummary(remInfo.remainingMap);
+        const allocatedQty = isVariablePerDate
+          ? Math.max(0, requestedQty - remInfo.maxRemainingQty)
+          : allocations.reduce((sum, a) => sum + a.qty, 0);
+
         const allocationSummary = allocations
-          .map(a => `${titikNameById.get(a.titikId) || a.titikId} (${a.qty} titik)`)
+          .map(a => {
+            const effDates = getAllocationEffectiveDates(a, upcomingDates);
+            const standName = titikNameById.get(a.titikId) || a.titikId;
+            const dateNote = a.dates && a.dates.length > 0 && effDates.length !== upcomingDates.length
+              ? ` • ${formatDatesSummary(effDates)}`
+              : '';
+            return `${standName} (${a.qty} titik${dateNote})`;
+          })
           .join(', ');
 
         items.push({
           id: promo.id,
           brand: promo.namaPerusahaan || 'Tanpa Brand',
           produk: promo.namaProduk || promo.namaPerusahaan || 'Produk Promo',
+          displayName: formatPromoDisplayName(promo.namaPerusahaan, promo.namaProduk),
           dates: upcomingDates,
           dateSummary: formatDatesSummary(upcomingDates),
+          perDateScheduleSummary,
+          isVariablePerDate,
+          requestedMap: remInfo.requestedMap,
+          remainingMap: remInfo.remainingMap,
+          remainingDates: remInfo.remainingDates,
+          remainingDateSummary,
           requestedQty,
           allocatedQty,
           allocations,
           allocationSummary,
           assignedIds,
-          remainingQty,
+          remainingQty: remInfo.maxRemainingQty,
+          recommendedPlaceQty: Math.max(1, remInfo.minRemainingQtyOnPendingDates || 1),
           isOnSelectedDate: upcomingDates.includes(selectedDate),
           rawPromo: promo
         });
@@ -597,10 +642,12 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
     });
   }, [showLandmarks]);
 
-  // Helper cek bentrok sebuah promo jika ditempatkan di titik tertentu
-  const findConflictAtTitik = (promoObj, targetTitikId) => {
+  // Helper cek bentrok sebuah promo jika ditempatkan di titik tertentu pada daftar tanggal targetDates
+  const findConflictAtTitik = (promoObj, targetTitikId, targetDates = null) => {
     const todayYMD = getTodayStr();
-    const promoDates = extractPromoDates(promoObj).filter(d => d >= todayYMD);
+    const promoDates = Array.isArray(targetDates) && targetDates.length > 0
+      ? targetDates
+      : extractPromoDates(promoObj).filter(d => d >= todayYMD);
     const existingAtTarget = assignedUpcomingByTitik[targetTitikId] || [];
     for (const dStr of promoDates) {
       const conflict = existingAtTarget.find(
@@ -613,30 +660,36 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
     return null;
   };
 
-  // Tempatkan promo terdaftar (belum ditempatkan / masih punya sisa titik) ke titik stand tertentu (dengan jumlah titik pecahan)
+  // Tempatkan promo terdaftar (belum ditempatkan / masih punya sisa titik) ke titik stand tertentu
+  // Otomatis menyesuaikan tanggal sisa untuk promo dengan variasi titik per hari (misal 1,2,5 = 1 titik; 3,4 = 2 titik)
   const handleAssignPromoToTitik = async (promoObj, targetTitik, qtyToPlace = 1) => {
     if (!promoObj || !targetTitik) return;
     const validTitikIds = new Set(titikList.map(t => t.id));
     const currentAllocs = getPromoTitikAllocations(promoObj, validTitikIds);
     const todayYMD = getTodayStr();
     const promoDates = extractPromoDates(promoObj).filter(d => d >= todayYMD);
-    const requestedQty = getPromoMaxRequestedTitikQty(promoObj, promoDates);
-    const currentTotalQty = currentAllocs.reduce((sum, a) => sum + a.qty, 0);
-    const remainingQty = Math.max(0, requestedQty - currentTotalQty);
+    const remInfo = getRemainingDateQtyMap(promoObj, promoDates, validTitikIds);
+    const displayLabel = formatPromoDisplayName(promoObj.namaPerusahaan, promoObj.namaProduk);
 
-    const parsedQty = Math.max(1, parseInt(qtyToPlace, 10) || 1);
-    if (remainingQty <= 0) {
-      showToast(`Seluruh ${requestedQty} titik untuk ${promoObj.namaProduk || promoObj.namaPerusahaan} sudah ditempatkan. Gunakan menu Pecah Titik untuk mengubah komposisi.`, 'error');
+    if (!remInfo.hasRemaining) {
+      showToast(`Seluruh jadwal titik untuk ${displayLabel} sudah ditempatkan. Gunakan menu Pecah Titik untuk mengubah komposisi.`, 'error');
       return;
     }
 
-    const safeQty = Math.min(parsedQty, remainingQty);
+    const parsedQty = Math.max(1, parseInt(qtyToPlace, 10) || 1);
+    // Ambil tanggal yang benar-benar masih punya sisa >= parsedQty; jika tidak ada, ambil semua remainingDates dengan qty aman
+    let targetDates = remInfo.remainingDates.filter(d => remInfo.remainingMap[d] >= parsedQty);
+    let safeQty = parsedQty;
+    if (targetDates.length === 0) {
+      targetDates = remInfo.remainingDates;
+      safeQty = Math.max(1, remInfo.minRemainingQtyOnPendingDates || 1);
+    }
 
-    // Cek anti-bentrok terhadap promo lain di targetTitik
-    const conflictInfo = findConflictAtTitik(promoObj, targetTitik.id);
+    // Cek anti-bentrok khusus pada targetDates di targetTitik
+    const conflictInfo = findConflictAtTitik(promoObj, targetTitik.id, targetDates);
     if (conflictInfo) {
       showToast(
-        `Bentrok di ${targetTitik.nama} pada ${formatShortDate(conflictInfo.date)} dengan ${conflictInfo.conflict.produk} (${conflictInfo.conflict.brand})!`,
+        `Bentrok di ${targetTitik.nama} pada ${formatShortDate(conflictInfo.date)} dengan ${conflictInfo.conflict.displayName}!`,
         'error'
       );
       return;
@@ -644,28 +697,31 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
 
     setIsAssigningTitik(true);
     try {
-      const updatedAllocs = [...currentAllocs, { titikId: targetTitik.id, qty: safeQty }];
-      const payload = buildTitikAllocationPayload(updatedAllocs);
+      const updatedAllocs = [...currentAllocs, { titikId: targetTitik.id, qty: safeQty, dates: targetDates }];
+      const payload = buildTitikAllocationPayload(updatedAllocs, promoDates);
 
       await updateDoc(doc(db, 'promoList', promoObj.id), {
         ...payload,
         updatedAt: new Date().toISOString()
       });
 
-      const newTotalQty = payload.titikAllocations.reduce((sum, a) => sum + a.qty, 0);
-      const produkLabel = promoObj.namaProduk || promoObj.namaPerusahaan || 'Promo';
+      // Hitung sisa setelah penempatan baru
+      const updatedPromoSim = { ...promoObj, ...payload };
+      const afterRem = getRemainingDateQtyMap(updatedPromoSim, promoDates, validTitikIds);
       const qtyText = safeQty > 1 ? ` (${safeQty} titik)` : '';
+      const dateNote = targetDates.length !== promoDates.length ? ` [${formatDatesSummary(targetDates)}]` : '';
 
-      if (placingPromoId === promoObj.id && newTotalQty >= requestedQty) {
+      if (placingPromoId === promoObj.id && !afterRem.hasRemaining) {
         setPlacingPromoId(null);
         setSelectedTitik(targetTitik);
-        showToast(`${produkLabel}${qtyText} selesai ditempatkan di ${targetTitik.nama}!`);
+        showToast(`${displayLabel}${qtyText}${dateNote} selesai ditempatkan di ${targetTitik.nama}!`);
       } else if (placingPromoId === promoObj.id) {
-        const sisa = Math.max(0, requestedQty - newTotalQty);
-        setPlacingQty(Math.min(placingQty, sisa));
-        showToast(`${produkLabel}${qtyText} ditempatkan di ${targetTitik.nama}! Sisa ${sisa} titik lagi — klik pin berikutnya.`);
+        setPlacingQty(Math.min(placingQty, afterRem.maxRemainingQty));
+        showToast(
+          `${displayLabel}${qtyText}${dateNote} dipasang di ${targetTitik.nama}! Sisa: ${formatPerDateQtySummary(afterRem.remainingMap)} — klik pin berikutnya.`
+        );
       } else {
-        showToast(`${produkLabel}${qtyText} berhasil ditempatkan di ${targetTitik.nama}!`);
+        showToast(`${displayLabel}${qtyText}${dateNote} berhasil ditempatkan di ${targetTitik.nama}!`);
       }
       setSelectedAssignPromoId('');
       setSelectedAssignQty(1);
@@ -680,22 +736,24 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
   // Lepaskan promo dari titik ini TANPA menghapus data promo dari database (kembali ke antrean Belum Ditempatkan)
   const handleUnassignPromoFromTitik = async (promoObj, titikIdToRemove) => {
     if (!promoObj || !titikIdToRemove) return;
-    const produkLabel = promoObj.namaProduk || promoObj.namaPerusahaan || 'Promo';
-    if (!window.confirm(`Lepaskan "${produkLabel}" dari titik ini? (Data promo tetap aman dan kembali ke daftar Belum Ditempatkan)`)) {
+    const displayLabel = formatPromoDisplayName(promoObj.namaPerusahaan, promoObj.namaProduk);
+    if (!window.confirm(`Lepaskan "${displayLabel}" dari titik ini? (Data promo & bukti transfer tetap aman dan kembali ke daftar Belum Ditempatkan)`)) {
       return;
     }
 
     setIsAssigningTitik(true);
     try {
+      const todayYMD = getTodayStr();
+      const promoDates = extractPromoDates(promoObj).filter(d => d >= todayYMD);
       const currentAllocs = getPromoTitikAllocations(promoObj);
       const remainingAllocs = currentAllocs.filter(a => a.titikId !== titikIdToRemove);
-      const payload = buildTitikAllocationPayload(remainingAllocs);
+      const payload = buildTitikAllocationPayload(remainingAllocs, promoDates);
 
       await updateDoc(doc(db, 'promoList', promoObj.id), {
         ...payload,
         updatedAt: new Date().toISOString()
       });
-      showToast(`${produkLabel} dilepas dari titik dan kembali ke daftar Belum Ditempatkan.`);
+      showToast(`${displayLabel} dilepas dari titik dan kembali ke daftar Belum Ditempatkan.`);
     } catch (err) {
       console.error('Gagal melepas titik promo:', err);
       showToast('Gagal melepas titik: ' + err.message, 'error');
@@ -704,12 +762,14 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
     }
   };
 
-  // Buka Modal Pemecahan Titik Promo (Split multi-titik ke beberapa nomor stand)
+  // Buka Modal Pemecahan Titik Promo (Mendukung split jumlah titik DAN variasi jumlah titik per tanggal)
   const handleOpenSplitModal = (promoObj) => {
     if (!promoObj) return;
     const validTitikIds = new Set(titikList.map(t => t.id));
     const todayYMD = getTodayStr();
     const upcomingDates = extractPromoDates(promoObj).filter(d => d >= todayYMD);
+    const requestedMap = getPromoDateQtyMap(promoObj, upcomingDates);
+    const isVariablePerDate = hasVariableTitikPerDate(requestedMap);
     const requestedQty = getPromoMaxRequestedTitikQty(promoObj, upcomingDates);
     const existingAllocs = getPromoTitikAllocations(promoObj, validTitikIds);
 
@@ -718,60 +778,103 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
       initialRows = existingAllocs.map((a, idx) => ({
         rowId: `row-${Date.now()}-${idx}`,
         titikId: a.titikId,
-        qty: a.qty
+        qty: a.qty,
+        dates: getAllocationEffectiveDates(a, upcomingDates)
       }));
-      const usedQty = existingAllocs.reduce((s, a) => s + a.qty, 0);
-      if (usedQty < requestedQty) {
+      const remInfo = getRemainingDateQtyMap(promoObj, upcomingDates, validTitikIds);
+      if (remInfo.hasRemaining) {
         initialRows.push({
           rowId: `row-${Date.now()}-rem`,
           titikId: '',
-          qty: requestedQty - usedQty
+          qty: Math.max(1, remInfo.minRemainingQtyOnPendingDates || 1),
+          dates: [...remInfo.remainingDates]
         });
       }
+    } else if (isVariablePerDate) {
+      // Auto-pecah cerdas untuk pengajuan beda titik per tanggal!
+      // Misal: tgl 1,2,5 = 1 titik & tgl 3,4 = 2 titik ->
+      // Baris 1: 1 titik di seluruh tanggal [1,2,3,4,5]
+      // Baris 2: 1 titik khusus di tanggal tambahan [3,4]
+      const simRem = { ...requestedMap };
+      let layerIdx = 0;
+      while (layerIdx < 6) {
+        const activeDates = upcomingDates.filter(d => (simRem[d] || 0) > 0);
+        if (activeDates.length === 0) break;
+        const minQ = activeDates.reduce((m, d) => Math.min(m, simRem[d]), Infinity);
+        initialRows.push({
+          rowId: `row-${Date.now()}-${layerIdx}`,
+          titikId: '',
+          qty: minQ,
+          dates: activeDates
+        });
+        activeDates.forEach(d => {
+          simRem[d] -= minQ;
+        });
+        layerIdx++;
+      }
     } else if (requestedQty > 1) {
-      // Sediakan 2 baris awal siap isi (misal 4 titik -> baris 1 & baris 2)
       const firstQty = Math.max(1, requestedQty - 1);
       initialRows = [
-        { rowId: `row-${Date.now()}-1`, titikId: '', qty: firstQty },
-        { rowId: `row-${Date.now()}-2`, titikId: '', qty: requestedQty - firstQty }
+        { rowId: `row-${Date.now()}-1`, titikId: '', qty: firstQty, dates: [...upcomingDates] },
+        { rowId: `row-${Date.now()}-2`, titikId: '', qty: requestedQty - firstQty, dates: [...upcomingDates] }
       ];
     } else {
-      initialRows = [{ rowId: `row-${Date.now()}-1`, titikId: '', qty: 1 }];
+      initialRows = [{ rowId: `row-${Date.now()}-1`, titikId: '', qty: 1, dates: [...upcomingDates] }];
     }
 
     setSplitModalPromo({
       id: promoObj.id,
       brand: promoObj.namaPerusahaan || 'Tanpa Brand',
       produk: promoObj.namaProduk || promoObj.namaPerusahaan || 'Produk Promo',
+      displayName: formatPromoDisplayName(promoObj.namaPerusahaan, promoObj.namaProduk),
       dates: upcomingDates,
       dateSummary: formatDatesSummary(upcomingDates),
+      perDateScheduleSummary: formatPerDateQtySummary(requestedMap),
+      requestedMap,
+      isVariablePerDate,
       requestedQty,
       rawPromo: promoObj
     });
     setSplitRows(initialRows);
   };
 
-  // Simpan hasil Pemecahan Titik ke Firestore (tanpa mengubah data billing/tanggal/dll)
+  // Simpan hasil Pemecahan Titik ke Firestore (validasi kuota per tanggal & anti-bentrok per tanggal)
   const handleSaveSplitAllocations = async () => {
     if (!splitModalPromo) return;
-    const activeRows = splitRows.filter(r => r.titikId && parseInt(r.qty, 10) > 0);
-    const totalAssigned = activeRows.reduce((s, r) => s + (parseInt(r.qty, 10) || 0), 0);
+    const activeRows = splitRows.filter(
+      r => r.titikId && parseInt(r.qty, 10) > 0 && Array.isArray(r.dates) && r.dates.length > 0
+    );
 
-    if (totalAssigned > splitModalPromo.requestedQty) {
-      showToast(
-        `Total pecahan (${totalAssigned} titik) melebihi kuota pengajuan (${splitModalPromo.requestedQty} titik)!`,
-        'error'
-      );
-      return;
+    // Validasi kuota per tanggal (agar tidak ada tanggal yang melebihi kuota pengajuan)
+    const allocatedPerDate = {};
+    splitModalPromo.dates.forEach(d => {
+      allocatedPerDate[d] = 0;
+    });
+    activeRows.forEach(r => {
+      const q = parseInt(r.qty, 10) || 0;
+      r.dates.forEach(d => {
+        if (allocatedPerDate[d] !== undefined) allocatedPerDate[d] += q;
+      });
+    });
+
+    for (const dStr of splitModalPromo.dates) {
+      const req = splitModalPromo.requestedMap[dStr] || 1;
+      if ((allocatedPerDate[dStr] || 0) > req) {
+        showToast(
+          `Tanggal ${formatShortDate(dStr)} kelebihan kuota (${allocatedPerDate[dStr]}/${req} titik)! Kurangi jumlah atau lepas centang tanggal tersebut.`,
+          'error'
+        );
+        return;
+      }
     }
 
-    // Validasi anti-bentrok untuk tiap titik tujuan
+    // Validasi anti-bentrok khusus pada tanggal yang dipilih untuk tiap titik tujuan
     for (const row of activeRows) {
-      const conflictInfo = findConflictAtTitik(splitModalPromo.rawPromo, row.titikId);
+      const conflictInfo = findConflictAtTitik(splitModalPromo.rawPromo, row.titikId, row.dates);
       if (conflictInfo) {
         const standName = titikList.find(t => t.id === row.titikId)?.nama || row.titikId;
         showToast(
-          `Bentrok di ${standName} pada ${formatShortDate(conflictInfo.date)} dengan ${conflictInfo.conflict.produk}!`,
+          `Bentrok di ${standName} pada ${formatShortDate(conflictInfo.date)} dengan ${conflictInfo.conflict.displayName}!`,
           'error'
         );
         return;
@@ -781,7 +884,12 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
     setIsSavingSplit(true);
     try {
       const payload = buildTitikAllocationPayload(
-        activeRows.map(r => ({ titikId: r.titikId, qty: parseInt(r.qty, 10) || 1 }))
+        activeRows.map(r => ({
+          titikId: r.titikId,
+          qty: parseInt(r.qty, 10) || 1,
+          dates: r.dates
+        })),
+        splitModalPromo.dates
       );
 
       await updateDoc(doc(db, 'promoList', splitModalPromo.id), {
@@ -792,14 +900,15 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
       const summaryText = payload.titikAllocations
         .map(a => {
           const stand = titikList.find(t => t.id === a.titikId);
-          return `${stand?.nama || a.titikId} (${a.qty} titik)`;
+          const dateNote = a.dates && a.dates.length > 0 ? ` [${formatDatesSummary(a.dates)}]` : '';
+          return `${stand?.nama || a.titikId} (${a.qty} titik${dateNote})`;
         })
         .join(', ');
 
       showToast(
         payload.titikAllocations.length > 0
-          ? `Pemecahan ${splitModalPromo.produk} tersimpan: ${summaryText}!`
-          : `Penempatan titik ${splitModalPromo.produk} dikosongkan (kembali ke antrean).`
+          ? `Pemecahan ${splitModalPromo.displayName} tersimpan: ${summaryText}!`
+          : `Penempatan titik ${splitModalPromo.displayName} dikosongkan (kembali ke antrean).`
       );
       setSplitModalPromo(null);
       setSplitRows([]);
@@ -862,8 +971,8 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
 
         const rowsHtml = upcomingEntries
           .map((entry) => {
-            const produkText = escapeHtml(entry.produk);
-            const qtyBadge = entry.isSplit ? ` (${entry.qty} Titik)` : '';
+            const labelTitle = escapeHtml(entry.displayName || entry.produk);
+            const qtyBadge = entry.isSplit ? ` [${entry.qty} Titik]` : '';
             const dateText = escapeHtml(entry.dateSummary);
             const bgColor = entry.isActiveOnSelectedDate
               ? 'rgba(225, 29, 72, 0.94)'
@@ -875,7 +984,7 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
             if (isVertical) {
               return `
                 <div style="background:${bgColor};color:#ffffff;border:1.5px solid ${borderColor};border-radius:6px;padding:4px 3px;box-shadow:0 2px 6px rgba(15,23,42,0.28);writing-mode:vertical-rl;${direction === 'up' ? 'transform:rotate(180deg);' : ''}white-space:nowrap;line-height:1.15;font-size:9px;letter-spacing:0.01em;">
-                  <span style="font-weight:900;">${produkText}${qtyBadge}</span>
+                  <span style="font-weight:900;">${labelTitle}${qtyBadge}</span>
                   <span style="opacity:0.92;font-weight:600;"> &bull; ${dateText}</span>
                 </div>
               `;
@@ -883,7 +992,7 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
 
             return `
               <div style="background:${bgColor};color:#ffffff;border:1.5px solid ${borderColor};border-radius:6px;padding:2px 6px;box-shadow:0 2px 6px rgba(15,23,42,0.28);white-space:nowrap;line-height:1.2;font-size:9.5px;letter-spacing:0.01em;">
-                <span style="font-weight:900;">${produkText}${qtyBadge}</span>
+                <span style="font-weight:900;">${labelTitle}${qtyBadge}</span>
                 <span style="opacity:0.92;font-weight:600;"> &bull; ${dateText}</span>
               </div>
             `;
@@ -1000,7 +1109,8 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
       const tooltipContent = placingPromo
         ? `<div style="font-size: 11px; line-height: 1.4; padding: 4px; min-width: 150px;">
              <b style="font-size: 12px; color: #0e7490;">${escapeHtml(titik.nama)} (${titik.kode})</b><br/>
-             <span style="color: #0891b2; font-weight: 800;">📍 Klik untuk pasang ${placingQty} titik: ${escapeHtml(placingPromo.produk)}</span>
+             <span style="color: #0891b2; font-weight: 800;">📍 Klik untuk pasang ${placingQty} titik: ${escapeHtml(placingPromo.displayName)}</span><br/>
+             <span style="color: #0369a1; font-size: 10px; font-weight: 700;">📅 Sisa tgl: ${escapeHtml(placingPromo.remainingDateSummary)}</span>
              ${upcomingListHtml}
            </div>`
         : hasUpcomingPlacement
@@ -1700,8 +1810,8 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
             <MapPin size={16} className="animate-bounce shrink-0 text-cyan-200" />
             <div className="leading-snug">
               <span>Klik pin stand untuk </span>
-              <span className="underline decoration-cyan-200 font-black">{placingPromo.produk}</span>
-              <span className="text-cyan-100"> ({placingPromo.dateSummary}) &bull; Sisa <b>{placingPromo.remainingQty}</b>/{placingPromo.requestedQty} titik</span>
+              <span className="underline decoration-cyan-200 font-black">{placingPromo.displayName}</span>
+              <span className="text-cyan-100"> &bull; Sisa: <b>{placingPromo.remainingDateSummary}</b></span>
             </div>
 
             {/* Pemilih Jumlah Titik yang Dipasang di Pin yang Diklik (untuk promo > 1 titik) */}
@@ -1856,23 +1966,27 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <p className="text-xs font-black text-slate-900 leading-snug">{item.produk}</p>
-                          {item.brand && item.brand !== item.produk && (
-                            <p className="text-[11px] font-semibold text-slate-500 truncate">{item.brand}</p>
-                          )}
+                          <p className="text-[11px] font-bold text-emerald-800 truncate">{item.brand}</p>
                         </div>
                         <span className="shrink-0 text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
-                          {item.allocatedQty}/{item.requestedQty} Titik
+                          {item.isVariablePerDate ? `Beda/Hari (Maks ${item.requestedQty})` : `${item.allocatedQty}/${item.requestedQty} Titik`}
                         </span>
                       </div>
 
                       <div className="text-[11px] font-bold text-cyan-900 bg-cyan-50/80 border border-cyan-100 px-2.5 py-1.5 rounded-xl flex items-start gap-1.5 leading-snug">
                         <CalendarIcon size={12} className="text-cyan-600 shrink-0 mt-0.5" />
-                        <span>{item.dateSummary}</span>
+                        <span>{item.isVariablePerDate ? item.perDateScheduleSummary : item.dateSummary}</span>
                       </div>
 
                       {item.allocationSummary && (
                         <div className="text-[10px] font-bold text-emerald-700 bg-emerald-50/70 border border-emerald-100 px-2 py-1 rounded-lg">
                           Sudah terpasang: {item.allocationSummary}
+                        </div>
+                      )}
+
+                      {item.allocationSummary && (
+                        <div className="text-[10px] font-bold text-amber-800 bg-amber-50/80 border border-amber-200 px-2 py-1 rounded-lg">
+                          Sisa belum dipasang: {item.remainingDateSummary}
                         </div>
                       )}
 
@@ -2440,7 +2554,7 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
                               <option value="">-- Pilih promo belum ditempatkan ({unassignedUpcomingPromos.length}) --</option>
                               {unassignedUpcomingPromos.map(p => (
                                 <option key={p.id} value={p.id}>
-                                  {p.produk} • Sisa {p.remainingQty}/{p.requestedQty} titik ({p.dateSummary})
+                                  {p.displayName} • {p.isVariablePerDate ? `Sisa: ${p.remainingDateSummary}` : `Sisa ${p.remainingQty}/${p.requestedQty} titik (${p.remainingDateSummary})`}
                                 </option>
                               ))}
                             </select>
@@ -2471,16 +2585,26 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
                               {isAssigningTitik ? '...' : 'Pasang'}
                             </button>
                           </div>
-                          {chosenAssignPromo && chosenAssignPromo.requestedQty > 1 && (
-                            <div className="flex items-center justify-between text-[10px] text-cyan-800 font-semibold pt-0.5">
-                              <span>Pasang {selectedAssignQty} dari sisa {chosenAssignPromo.remainingQty} titik di sini, atau:</span>
-                              <button
-                                type="button"
-                                onClick={() => handleOpenSplitModal(chosenAssignPromo.rawPromo)}
-                                className="text-violet-700 hover:text-violet-900 font-black underline flex items-center gap-0.5 shrink-0"
-                              >
-                                <Split size={11} /> Pecah Sekaligus
-                              </button>
+                          {chosenAssignPromo && (
+                            <div className="text-[10px] text-cyan-900 bg-white/80 border border-cyan-100 rounded-xl px-2.5 py-1.5 space-y-1">
+                              <div className="font-bold">
+                                🏢 {chosenAssignPromo.brand} &bull; 📦 {chosenAssignPromo.produk}
+                              </div>
+                              <div className="text-cyan-800 font-semibold">
+                                📅 Sisa jadwal: <b>{chosenAssignPromo.remainingDateSummary}</b>
+                              </div>
+                              {chosenAssignPromo.requestedQty > 1 && (
+                                <div className="flex items-center justify-between pt-0.5">
+                                  <span>Pasang {selectedAssignQty} titik di sini, atau atur per tanggal:</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenSplitModal(chosenAssignPromo.rawPromo)}
+                                    className="text-violet-700 hover:text-violet-900 font-black underline flex items-center gap-0.5 shrink-0"
+                                  >
+                                    <Split size={11} /> Pecah Titik
+                                  </button>
+                                </div>
+                              )}
                             </div>
                           )}
                         </div>
@@ -2769,29 +2893,67 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
           </div>
         )}
 
-        {/* MODAL PEMECAHAN TITIK PROMO (SPLIT MULTI-TITIK KE BEBERAPA STAND) */}
+        {/* MODAL PEMECAHAN TITIK PROMO (MENDUKUNG SPLIT JUMLAH TITIK & VARIASI TITIK PER TANGGAL) */}
         {splitModalPromo && (() => {
-          const totalAllocated = splitRows.reduce(
-            (sum, r) => sum + (r.titikId ? Math.max(0, parseInt(r.qty, 10) || 0) : 0),
+          const allocatedPerDate = {};
+          splitModalPromo.dates.forEach(d => {
+            allocatedPerDate[d] = 0;
+          });
+          splitRows.forEach(r => {
+            if (!r.titikId) return;
+            const q = Math.max(0, parseInt(r.qty, 10) || 0);
+            (r.dates || []).forEach(d => {
+              if (allocatedPerDate[d] !== undefined) allocatedPerDate[d] += q;
+            });
+          });
+
+          const overLimitDates = splitModalPromo.dates.filter(
+            d => (allocatedPerDate[d] || 0) > (splitModalPromo.requestedMap[d] || 1)
+          );
+          const pendingDates = splitModalPromo.dates.filter(
+            d => (allocatedPerDate[d] || 0) < (splitModalPromo.requestedMap[d] || 1)
+          );
+          const isOverLimit = overLimitDates.length > 0;
+          const totalReqSlots = splitModalPromo.dates.reduce((s, d) => s + (splitModalPromo.requestedMap[d] || 1), 0);
+          const totalAllocSlots = splitModalPromo.dates.reduce(
+            (s, d) => s + Math.min(splitModalPromo.requestedMap[d] || 1, allocatedPerDate[d] || 0),
             0
           );
-          const remaining = splitModalPromo.requestedQty - totalAllocated;
-          const isOverLimit = totalAllocated > splitModalPromo.requestedQty;
           const hasAnyConflict = splitRows.some(
-            r => r.titikId && !!findConflictAtTitik(splitModalPromo.rawPromo, r.titikId)
+            r => r.titikId && r.dates?.length > 0 && !!findConflictAtTitik(splitModalPromo.rawPromo, r.titikId, r.dates)
           );
+
+          const toggleDateInRow = (rowId, dStr) => {
+            setSplitRows(prev =>
+              prev.map(r => {
+                if (r.rowId !== rowId) return r;
+                const curr = Array.isArray(r.dates) ? r.dates : [];
+                const next = curr.includes(dStr)
+                  ? curr.filter(x => x !== dStr)
+                  : [...curr, dStr].sort();
+                return { ...r, dates: next };
+              })
+            );
+          };
+
+          const shortDayLabel = (dStr) => {
+            const parts = String(dStr).split('-');
+            if (parts.length !== 3) return dStr;
+            const shortM = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+            return `${parseInt(parts[2], 10)} ${shortM[parseInt(parts[1], 10) - 1] || ''}`;
+          };
 
           return (
             <div className="fixed inset-0 z-[650] bg-slate-900/65 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
-              <div className="bg-white rounded-3xl p-5 sm:p-6 shadow-2xl border border-slate-100 max-w-lg w-full max-h-[90vh] flex flex-col space-y-4 animate-in zoom-in-95 duration-200">
+              <div className="bg-white rounded-3xl p-5 sm:p-6 shadow-2xl border border-slate-100 max-w-xl w-full max-h-[90vh] flex flex-col space-y-4 animate-in zoom-in-95 duration-200">
                 <div className="flex items-start justify-between border-b border-slate-100 pb-3 shrink-0">
                   <div>
                     <h3 className="text-base font-black text-violet-950 flex items-center gap-2">
                       <Split size={18} className="text-violet-600" />
-                      Pemecahan Titik Promo
+                      Pemecahan Titik Promo {splitModalPromo.isVariablePerDate ? '(Per Tanggal)' : ''}
                     </h3>
                     <p className="text-xs text-slate-500 font-medium mt-0.5">
-                      Bagi kuota <b>{splitModalPromo.requestedQty} titik</b> ke beberapa nomor stand sesuai kebutuhan lapangan.
+                      Bagi titik ke beberapa stand &amp; pilih tanggal aktif tiap stand (mendukung jumlah titik berbeda per hari).
                     </p>
                   </div>
                   <button
@@ -2803,39 +2965,49 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
                   </button>
                 </div>
 
-                {/* Info Promo & Progress Kuota */}
-                <div className="bg-violet-50/70 border border-violet-200 rounded-2xl p-3.5 space-y-2 text-xs shrink-0">
+                {/* Info Promo & Progress Kuota Per Tanggal */}
+                <div className="bg-violet-50/70 border border-violet-200 rounded-2xl p-3.5 space-y-2.5 text-xs shrink-0">
                   <div className="flex items-start justify-between gap-2">
                     <div>
                       <p className="font-black text-slate-900 text-sm">{splitModalPromo.produk}</p>
-                      {splitModalPromo.brand && splitModalPromo.brand !== splitModalPromo.produk && (
-                        <p className="text-[11px] font-semibold text-slate-600">{splitModalPromo.brand}</p>
-                      )}
+                      <p className="text-[11px] font-bold text-emerald-800">{splitModalPromo.brand}</p>
                     </div>
                     <span className="px-2.5 py-1 rounded-xl bg-violet-600 text-white font-black text-[11px] shrink-0">
-                      Kuota: {splitModalPromo.requestedQty} Titik
+                      {splitModalPromo.isVariablePerDate
+                        ? `Maks ${splitModalPromo.requestedQty} Titik/Hari`
+                        : `Kuota: ${splitModalPromo.requestedQty} Titik`}
                     </span>
                   </div>
 
-                  <div className="text-[11px] font-bold text-cyan-900 bg-white/90 border border-violet-100 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5">
-                    <CalendarIcon size={12} className="text-cyan-600 shrink-0" />
-                    <span>{splitModalPromo.dateSummary}</span>
+                  <div className="text-[11px] font-bold text-cyan-900 bg-white/90 border border-violet-100 px-2.5 py-1.5 rounded-xl flex items-start gap-1.5">
+                    <CalendarIcon size={12} className="text-cyan-600 shrink-0 mt-0.5" />
+                    <span>{splitModalPromo.perDateScheduleSummary}</span>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2 pt-1 text-center">
-                    <div className="bg-white rounded-xl p-2 border border-violet-100">
-                      <span className="block text-[9px] font-bold uppercase text-slate-400">Diajukan</span>
-                      <span className="text-sm font-black text-slate-900">{splitModalPromo.requestedQty}</span>
-                    </div>
-                    <div className={`rounded-xl p-2 border ${isOverLimit ? 'bg-rose-50 border-rose-300' : 'bg-white border-violet-100'}`}>
-                      <span className="block text-[9px] font-bold uppercase text-slate-400">Terbagi</span>
-                      <span className={`text-sm font-black ${isOverLimit ? 'text-rose-600' : 'text-violet-700'}`}>{totalAllocated}</span>
-                    </div>
-                    <div className={`rounded-xl p-2 border ${remaining === 0 ? 'bg-emerald-50 border-emerald-300' : remaining < 0 ? 'bg-rose-50 border-rose-300' : 'bg-amber-50 border-amber-200'}`}>
-                      <span className="block text-[9px] font-bold uppercase text-slate-400">Sisa</span>
-                      <span className={`text-sm font-black ${remaining === 0 ? 'text-emerald-700' : remaining < 0 ? 'text-rose-600' : 'text-amber-700'}`}>
-                        {remaining}
-                      </span>
+                  {/* Ringkasan Kuota Tiap Tanggal */}
+                  <div className="space-y-1">
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-violet-900">
+                      Status Kuota Per Tanggal ({totalAllocSlots}/{totalReqSlots} slot-hari terbagi):
+                    </span>
+                    <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto">
+                      {splitModalPromo.dates.map(dStr => {
+                        const req = splitModalPromo.requestedMap[dStr] || 1;
+                        const alloc = allocatedPerDate[dStr] || 0;
+                        const stateCls =
+                          alloc > req
+                            ? 'bg-rose-100 text-rose-800 border-rose-300'
+                            : alloc === req
+                              ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                              : 'bg-amber-50 text-amber-900 border-amber-300';
+                        return (
+                          <span
+                            key={dStr}
+                            className={`text-[10px] font-extrabold px-2 py-0.5 rounded-lg border ${stateCls}`}
+                          >
+                            {shortDayLabel(dStr)}: {alloc}/{req} {alloc === req ? '✓' : alloc > req ? '⚠️' : ''}
+                          </span>
+                        );
+                      })}
                     </div>
                   </div>
                 </div>
@@ -2843,14 +3015,15 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
                 {/* Daftar Baris Pecahan Stand */}
                 <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
                   {splitRows.map((row, idx) => {
-                    const rowConflict = row.titikId
-                      ? findConflictAtTitik(splitModalPromo.rawPromo, row.titikId)
+                    const rowDates = Array.isArray(row.dates) ? row.dates : [];
+                    const rowConflict = row.titikId && rowDates.length > 0
+                      ? findConflictAtTitik(splitModalPromo.rawPromo, row.titikId, rowDates)
                       : null;
 
                     return (
                       <div
                         key={row.rowId}
-                        className={`p-3 rounded-2xl border space-y-1.5 ${
+                        className={`p-3 rounded-2xl border space-y-2 ${
                           rowConflict
                             ? 'bg-rose-50/70 border-rose-300'
                             : 'bg-slate-50 border-slate-200'
@@ -2873,10 +3046,12 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
                           >
                             <option value="">-- Pilih Nomor Stand --</option>
                             {titikList.map(t => {
-                              const conf = findConflictAtTitik(splitModalPromo.rawPromo, t.id);
+                              const conf = rowDates.length > 0
+                                ? findConflictAtTitik(splitModalPromo.rawPromo, t.id, rowDates)
+                                : null;
                               return (
                                 <option key={t.id} value={t.id} disabled={!!conf}>
-                                  {t.nama} ({t.kode}){t.zona ? ` • ${t.zona}` : ''}{conf ? ` — ⚠️ Bentrok (${conf.conflict.produk})` : ''}
+                                  {t.nama} ({t.kode}){t.zona ? ` • ${t.zona}` : ''}{conf ? ` — ⚠️ Bentrok (${conf.conflict.displayName})` : ''}
                                 </option>
                               );
                             })}
@@ -2910,9 +3085,65 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
                           </button>
                         </div>
 
+                        {/* Pemilih Tanggal Aktif untuk Stand Ini */}
+                        {splitModalPromo.dates.length > 1 && (
+                          <div className="pl-8 space-y-1">
+                            <div className="flex items-center justify-between text-[10px]">
+                              <span className="font-bold text-slate-500">
+                                Tanggal di stand ini ({rowDates.length}/{splitModalPromo.dates.length} hari):
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSplitRows(prev =>
+                                      prev.map(r => (r.rowId === row.rowId ? { ...r, dates: [...splitModalPromo.dates] } : r))
+                                    )
+                                  }
+                                  className="text-violet-700 hover:underline font-bold"
+                                >
+                                  Semua Tgl
+                                </button>
+                                {pendingDates.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setSplitRows(prev =>
+                                        prev.map(r => (r.rowId === row.rowId ? { ...r, dates: [...pendingDates] } : r))
+                                      )
+                                    }
+                                    className="text-amber-700 hover:underline font-bold"
+                                  >
+                                    Tgl Sisa ({pendingDates.length})
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                              {splitModalPromo.dates.map(dStr => {
+                                const isChecked = rowDates.includes(dStr);
+                                return (
+                                  <button
+                                    key={dStr}
+                                    type="button"
+                                    onClick={() => toggleDateInRow(row.rowId, dStr)}
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition-all ${
+                                      isChecked
+                                        ? 'bg-violet-600 text-white border-violet-700 shadow-xs'
+                                        : 'bg-white text-slate-500 border-slate-200 hover:border-violet-300'
+                                    }`}
+                                  >
+                                    {shortDayLabel(dStr)}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+
                         {rowConflict && (
                           <p className="text-[11px] font-bold text-rose-700 pl-8">
-                            ⚠️ Bentrok pada {formatShortDate(rowConflict.date)} dengan {rowConflict.conflict.produk} ({rowConflict.conflict.brand}).
+                            ⚠️ Bentrok pada {formatShortDate(rowConflict.date)} dengan {rowConflict.conflict.displayName}.
                           </p>
                         )}
                       </div>
@@ -2921,16 +3152,24 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
 
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      const defaultDates = pendingDates.length > 0 ? [...pendingDates] : [...splitModalPromo.dates];
+                      const minPendingQty = pendingDates.length > 0
+                        ? pendingDates.reduce(
+                            (m, d) => Math.min(m, (splitModalPromo.requestedMap[d] || 1) - (allocatedPerDate[d] || 0)),
+                            Infinity
+                          )
+                        : 1;
                       setSplitRows(prev => [
                         ...prev,
                         {
                           rowId: `row-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
                           titikId: '',
-                          qty: Math.max(1, remaining > 0 ? remaining : 1)
+                          qty: Math.max(1, minPendingQty === Infinity ? 1 : minPendingQty),
+                          dates: defaultDates
                         }
-                      ])
-                    }
+                      ]);
+                    }}
                     className="w-full py-2 border-2 border-dashed border-violet-300 hover:border-violet-500 hover:bg-violet-50 text-violet-800 rounded-2xl text-xs font-black flex items-center justify-center gap-1.5 transition-all"
                   >
                     <Plus size={14} /> Tambah Stand Pecahan
@@ -2940,7 +3179,9 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
                 {isOverLimit && (
                   <div className="p-2.5 bg-rose-50 border border-rose-300 rounded-xl text-rose-800 text-xs font-bold flex items-center gap-2 shrink-0">
                     <AlertTriangle size={15} className="text-rose-600 shrink-0" />
-                    <span>Total pecahan ({totalAllocated} titik) melebihi kuota pengajuan ({splitModalPromo.requestedQty} titik). Kurangi jumlah agar pas.</span>
+                    <span>
+                      Kelebihan kuota pada tanggal: <b>{formatDatesSummary(overLimitDates)}</b>. Kurangi jumlah titik atau lepas centang tanggal tersebut.
+                    </span>
                   </div>
                 )}
 
@@ -2959,7 +3200,7 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
                     className="flex-[2] py-2.5 bg-violet-600 hover:bg-violet-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-bold rounded-xl text-xs flex items-center justify-center gap-2 shadow-sm transition-all"
                   >
                     {isSavingSplit ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
-                    Simpan Pemecahan Titik ({totalAllocated}/{splitModalPromo.requestedQty})
+                    Simpan Pemecahan Titik ({totalAllocSlots}/{totalReqSlots} slot-hari)
                   </button>
                 </div>
               </div>
