@@ -33,7 +33,7 @@ import {
   Split
 } from 'lucide-react';
 import { db } from '../firebase';
-import { collection, doc, onSnapshot, setDoc, getDoc, addDoc, updateDoc, deleteDoc, writeBatch } from 'firebase/firestore';
+import { collection, doc, onSnapshot, setDoc, getDoc, addDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import {
   defaultTitikPromoList,
   promoMapLandmarks,
@@ -1433,34 +1433,10 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
     }
   };
 
-  // Hapus Booking
+  // Lepas Penempatan di Titik Ini (AMAN: TIDAK PERNAH menghapus data/bukti transfer promo dari database promoList)
   const handleDeleteBooking = async (scheduleItem) => {
-    if (!window.confirm(`Hapus jadwal booking untuk "${scheduleItem.namaPerusahaan}" (Produk: ${scheduleItem.namaProduk}) di Titik ini?`)) {
-      return;
-    }
-
-    setIsDeletingBooking(true);
-    try {
-      const raw = scheduleItem.rawPromo;
-      const currentAllocs = getPromoTitikAllocations(raw);
-      if (currentAllocs.length > 1) {
-        const remainingAllocs = currentAllocs.filter(a => a.titikId !== selectedTitik.id);
-        const payload = buildTitikAllocationPayload(remainingAllocs);
-        await updateDoc(doc(db, 'promoList', scheduleItem.id), {
-          ...payload,
-          updatedAt: new Date().toISOString()
-        });
-        showToast(`Titik ${selectedTitik.nomor} dilepas dari promo ini.`);
-      } else {
-        await deleteDoc(doc(db, 'promoList', scheduleItem.id));
-        showToast(`Jadwal booking berhasil dihapus.`);
-      }
-    } catch (err) {
-      console.error("Gagal menghapus booking:", err);
-      showToast('Gagal menghapus jadwal promo.', 'error');
-    } finally {
-      setIsDeletingBooking(false);
-    }
+    if (!scheduleItem || !selectedTitik) return;
+    await handleUnassignPromoFromTitik(scheduleItem.rawPromo || scheduleItem, selectedTitik.id);
   };
 
   // Kunci Titik Permanen untuk Promo yang Sedang Menempati Titik Ini
@@ -2321,20 +2297,6 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
                             >
                               <Edit3 size={13} />
                             </button>
-                            <button
-                              type="button"
-                              disabled={isDeletingBooking}
-                              onClick={() => handleDeleteBooking({
-                                id: activePromoOnSelectedTitik.id,
-                                namaPerusahaan: activePromoOnSelectedTitik.namaPerusahaan,
-                                namaProduk: activePromoOnSelectedTitik.namaProduk,
-                                rawPromo: activePromoOnSelectedTitik
-                              })}
-                              className="p-1.5 bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 rounded-xl text-xs font-bold shadow-sm transition-all"
-                              title="Hapus / Batalkan Booking"
-                            >
-                              <Trash2 size={13} />
-                            </button>
                           </div>
                         </div>
                       </div>
@@ -2617,15 +2579,6 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
                                 title="Edit Jadwal"
                               >
                                 <Edit3 size={14} />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={isDeletingBooking}
-                                onClick={() => handleDeleteBooking(item)}
-                                className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-all"
-                                title="Hapus Jadwal"
-                              >
-                                <Trash2 size={14} />
                               </button>
                             </div>
                           </div>

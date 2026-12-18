@@ -22,7 +22,7 @@ import {
   ArrowRightLeft
 } from 'lucide-react';
 import { db } from '../firebase';
-import { collection, doc, onSnapshot, setDoc, addDoc, updateDoc, deleteDoc } from 'firebase/firestore';
+import { collection, doc, onSnapshot, setDoc, addDoc, updateDoc } from 'firebase/firestore';
 import { defaultTitikPromoList, mergeTitikWithFirestore, PROMO_MAP_VERSION } from '../data/defaultTitikPromo';
 import {
   monthNames,
@@ -33,6 +33,7 @@ import {
   getPromoRequestedTitikQty,
   getPromoMaxRequestedTitikQty,
   getPromoTitikAllocations,
+  buildTitikAllocationPayload,
   hasPromoBannerOnDate,
   getPromoBannerCountOnDate,
   formatDatesSummary,
@@ -355,27 +356,26 @@ export default function TitikPromoManager({
     }
   };
 
-  // Hapus Booking
+  // Lepas Penempatan dari Titik Ini (AMAN: TIDAK PERNAH menghapus dokumen/bukti transfer promo dari promoList)
   const handleDeleteBooking = async (scheduleItem) => {
-    if (!window.confirm(`Hapus jadwal ${scheduleItem.namaPerusahaan} di Titik ini?`)) return;
+    if (!managingTitik) return;
+    if (!window.confirm(`Lepaskan penempatan "${scheduleItem.namaPerusahaan}" dari ${managingTitik.nama}? (Data pengajuan & bukti transfer promo tetap aman di database)`)) return;
 
     setIsDeletingBooking(true);
     try {
-      const raw = scheduleItem.rawPromo;
-      if (raw && raw.titikIds && raw.titikIds.length > 1) {
-        const remaining = raw.titikIds.filter(id => id !== managingTitik.id);
-        await updateDoc(doc(db, 'promoList', scheduleItem.id), {
-          titikIds: remaining,
-          jumlahTitik: String(remaining.length)
-        });
-        showToast(`Titik dilepas dari promo ini.`);
-      } else {
-        await deleteDoc(doc(db, 'promoList', scheduleItem.id));
-        showToast(`Jadwal promo berhasil dihapus.`);
-      }
+      const raw = scheduleItem.rawPromo || scheduleItem;
+      const currentAllocs = getPromoTitikAllocations(raw);
+      const remainingAllocs = currentAllocs.filter(a => a.titikId !== managingTitik.id);
+      const payload = buildTitikAllocationPayload(remainingAllocs);
+
+      await updateDoc(doc(db, 'promoList', scheduleItem.id), {
+        ...payload,
+        updatedAt: new Date().toISOString()
+      });
+      showToast(`Penempatan di ${managingTitik.nama} dilepas. Data promo tetap aman di daftar Belum Ditempatkan.`);
     } catch (err) {
       console.error(err);
-      showToast('Gagal menghapus jadwal.', 'error');
+      showToast('Gagal melepas penempatan titik.', 'error');
     } finally {
       setIsDeletingBooking(false);
     }
@@ -969,8 +969,8 @@ export default function TitikPromoManager({
                             type="button"
                             disabled={isDeletingBooking}
                             onClick={() => handleDeleteBooking(item)}
-                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-all"
-                            title="Hapus Jadwal"
+                            className="p-1.5 text-slate-400 hover:text-amber-700 hover:bg-amber-50 rounded-lg transition-all"
+                            title="Lepas Penempatan dari Titik Ini (Data Promo Tetap Aman)"
                           >
                             <Trash2 size={14} />
                           </button>
