@@ -31,6 +31,8 @@ import {
   extractPromoDates,
   isPromoOnDate,
   getPromoRequestedTitikQty,
+  getPromoMaxRequestedTitikQty,
+  getPromoTitikAllocations,
   hasPromoBannerOnDate,
   getPromoBannerCountOnDate,
   formatDatesSummary,
@@ -55,18 +57,12 @@ const computeAllocationForDate = (promoList, dateYMD, titikList) => {
   const validTitikIds = new Set(titikList.map(t => t.id));
 
   activePromos.forEach(promo => {
-    let explicitIds = [];
-    if (promo.titikIds && Array.isArray(promo.titikIds) && promo.titikIds.length > 0) {
-      explicitIds = promo.titikIds.filter(Boolean);
-    } else if (promo.titikId) {
-      explicitIds = [promo.titikId];
-    }
-
-    if (explicitIds.length > 0) {
-      explicitIds.forEach(tId => {
-        if (validTitikIds.has(tId) && !occupied.has(tId)) {
-          occupied.add(tId);
-          allocation[tId] = promo;
+    const allocs = getPromoTitikAllocations(promo, validTitikIds);
+    if (allocs.length > 0) {
+      allocs.forEach(({ titikId, qty }) => {
+        if (!occupied.has(titikId)) {
+          occupied.add(titikId);
+          allocation[titikId] = { ...promo, _allocatedQtyAtTitik: qty, _allocationCount: allocs.length };
         }
       });
     }
@@ -582,6 +578,14 @@ export default function TitikPromoManager({
                         <span className="text-[10px] font-bold text-slate-400 uppercase">Produk</span>
                         <span className="font-extrabold text-rose-700 truncate">{activePromo.namaProduk}</span>
                       </div>
+                      {(activePromo._allocatedQtyAtTitik > 1 || activePromo._allocationCount > 1) && (
+                        <div className="flex items-center justify-between pt-1 border-t border-rose-100/60 mt-1">
+                          <span className="text-[10px] font-bold text-slate-400 uppercase">Pecahan</span>
+                          <span className="text-[10px] font-extrabold text-violet-700 bg-violet-50 border border-violet-200 px-1.5 py-0.5 rounded">
+                            🧩 {activePromo._allocatedQtyAtTitik || 1} / {getPromoMaxRequestedTitikQty(activePromo)} Titik
+                          </span>
+                        </div>
+                      )}
                       <div className="flex items-center justify-between pt-1 border-t border-rose-100/60 mt-1">
                         <span className="text-[10px] font-bold text-slate-400 uppercase">Banner</span>
                         <span className={`text-[10px] font-extrabold ${hasBanner ? 'text-amber-800' : 'text-slate-500'}`}>

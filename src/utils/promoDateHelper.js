@@ -343,3 +343,101 @@ export const generateDatesRange = (startDateStr, endDateStr) => {
   }
   return dates;
 };
+
+// Helper: Mengambil kebutuhan jumlah titik maksimal per hari dari sebuah promo
+// Memprioritaskan isian per tanggal (selectedDates[].titik) karena di form publik jumlahTitik bisa tetap '1'
+export const getPromoMaxRequestedTitikQty = (promo, targetDates = []) => {
+  if (!promo) return 1;
+  let maxQty = 0;
+
+  if (Array.isArray(promo.selectedDates) && promo.selectedDates.length > 0) {
+    const targetSet = Array.isArray(targetDates) && targetDates.length > 0
+      ? new Set(targetDates.map(normalizeDateToYMD))
+      : null;
+
+    promo.selectedDates.forEach(d => {
+      if (typeof d === 'object' && d !== null) {
+        const dNorm = normalizeDateToYMD(d.date);
+        if (!targetSet || (dNorm && targetSet.has(dNorm))) {
+          const q = parseInt(d.titik, 10);
+          if (!isNaN(q) && q > maxQty) maxQty = q;
+        }
+      }
+    });
+  }
+
+  if (maxQty > 0) return maxQty;
+
+  const fromField = parseInt(promo.jumlahTitik, 10);
+  if (!isNaN(fromField) && fromField > 0) return fromField;
+
+  if (promo.tanggalPromo) {
+    const matches = [...String(promo.tanggalPromo).matchAll(/(\d+)\s*titik/gi)];
+    matches.forEach(m => {
+      const q = parseInt(m[1], 10);
+      if (!isNaN(q) && q > maxQty) maxQty = q;
+    });
+  }
+
+  return Math.max(1, maxQty);
+};
+
+// Helper: Normalisasi alokasi pemecahan titik per promo (kompatibel dengan titikIds lama maupun titikAllocations baru)
+// Output: [{ titikId: 'TP-009', qty: 3 }, { titikId: 'TP-043', qty: 1 }]
+export const getPromoTitikAllocations = (promo, validTitikIds = null) => {
+  if (!promo) return [];
+  const merged = new Map();
+
+  if (Array.isArray(promo.titikAllocations) && promo.titikAllocations.length > 0) {
+    promo.titikAllocations.forEach(item => {
+      if (!item || !item.titikId) return;
+      const tId = String(item.titikId).trim();
+      if (!tId) return;
+      if (validTitikIds && !validTitikIds.has(tId)) return;
+      const qty = Math.max(1, parseInt(item.qty, 10) || 1);
+      merged.set(tId, (merged.get(tId) || 0) + qty);
+    });
+  } else {
+    let rawIds = [];
+    if (Array.isArray(promo.titikIds) && promo.titikIds.length > 0) {
+      rawIds = promo.titikIds.filter(Boolean);
+    } else if (promo.titikId) {
+      rawIds = [promo.titikId];
+    }
+    rawIds.forEach(id => {
+      const tId = String(id).trim();
+      if (!tId) return;
+      if (validTitikIds && !validTitikIds.has(tId)) return;
+      if (!merged.has(tId)) {
+        merged.set(tId, 1);
+      }
+    });
+  }
+
+  return Array.from(merged.entries()).map(([titikId, qty]) => ({ titikId, qty }));
+};
+
+// Helper: Total jumlah titik/slot yang sudah ditempatkan dari seluruh pecahan
+export const getTotalAllocatedQty = (promo, validTitikIds = null) => {
+  return getPromoTitikAllocations(promo, validTitikIds).reduce((sum, a) => sum + a.qty, 0);
+};
+
+// Helper: Membangun payload Firestore yang sinkron antara titikAllocations, titikIds, dan titikId
+export const buildTitikAllocationPayload = (allocations = []) => {
+  const merged = new Map();
+  (allocations || []).forEach(item => {
+    if (!item || !item.titikId) return;
+    const tId = String(item.titikId).trim();
+    const qty = parseInt(item.qty, 10) || 0;
+    if (!tId || qty <= 0) return;
+    merged.set(tId, (merged.get(tId) || 0) + qty);
+  });
+
+  const normalized = Array.from(merged.entries()).map(([titikId, qty]) => ({ titikId, qty }));
+  const titikIds = normalized.map(a => a.titikId);
+  return {
+    titikAllocations: normalized,
+    titikIds,
+    titikId: titikIds[0] || ''
+  };
+};
