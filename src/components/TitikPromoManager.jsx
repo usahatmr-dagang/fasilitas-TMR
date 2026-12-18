@@ -37,7 +37,9 @@ import {
   generateDatesRange
 } from '../utils/promoDateHelper';
 
-// ALOKASI ANTI-BENTROK: 1 Titik 1 Promo per Hari
+// ALOKASI MANUAL OLEH ADMIN & ANTI-BENTROK:
+// Defaultnya promo yang baru masuk belum ditempatkan di titik mana pun.
+// Hanya promo yang sudah secara eksplisit ditempatkan admin (titikIds / titikId) yang mengisi titik.
 const computeAllocationForDate = (promoList, dateYMD, titikList) => {
   const allocation = {}; // titikId -> promo object
   if (!dateYMD || !promoList || promoList.length === 0 || !titikList || titikList.length === 0) {
@@ -50,47 +52,23 @@ const computeAllocationForDate = (promoList, dateYMD, titikList) => {
   }
 
   const occupied = new Set();
-  const unassigned = [];
   const validTitikIds = new Set(titikList.map(t => t.id));
 
-  // Pass 1: Titik eksplisit
   activePromos.forEach(promo => {
     let explicitIds = [];
     if (promo.titikIds && Array.isArray(promo.titikIds) && promo.titikIds.length > 0) {
-      explicitIds = promo.titikIds;
+      explicitIds = promo.titikIds.filter(Boolean);
     } else if (promo.titikId) {
       explicitIds = [promo.titikId];
     }
 
     if (explicitIds.length > 0) {
-      let assignedCount = 0;
       explicitIds.forEach(tId => {
         if (validTitikIds.has(tId) && !occupied.has(tId)) {
           occupied.add(tId);
           allocation[tId] = promo;
-          assignedCount++;
         }
       });
-      if (assignedCount === 0) {
-        unassigned.push(promo);
-      }
-    } else {
-      unassigned.push(promo);
-    }
-  });
-
-  // Pass 2: Titik dinamis non-overlapping (1 Titik 1 Promo)
-  const allTitikIds = titikList.map(t => t.id);
-  unassigned.forEach(promo => {
-    const qty = getPromoRequestedTitikQty(promo, dateYMD);
-    let count = 0;
-    for (const tId of allTitikIds) {
-      if (!occupied.has(tId)) {
-        occupied.add(tId);
-        allocation[tId] = promo;
-        count++;
-        if (count >= qty) break;
-      }
     }
   });
 

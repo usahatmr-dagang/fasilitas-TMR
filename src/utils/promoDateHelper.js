@@ -276,40 +276,52 @@ export const getPromoBannerCountOnDate = (promo, dateYMD) => {
   return promo.hasBanner ? 1 : 0;
 };
 
-// Helper: Ringkasan teks rentang tanggal (misal: "1 - 2 April 2026")
+// Helper: Ringkasan teks rentang tanggal berderet rapi
+// Contoh: "24-27, 31 Desember 2026, 1-3, 9-10 Januari 2026"
 export const formatDatesSummary = (dateStrings) => {
   if (!dateStrings || dateStrings.length === 0) return '-';
-  const sorted = [...dateStrings].sort();
-  const byMonthYear = {};
-  
+  const sorted = [...new Set(dateStrings.map(normalizeDateToYMD).filter(Boolean))].sort();
+  const byMonthYear = new Map();
+
   sorted.forEach(dStr => {
     const parts = dStr.split('-');
     if (parts.length === 3) {
       const [y, m, d] = parts;
-      const my = `${monthNames[parseInt(m, 10) - 1]} ${y}`;
-      if (!byMonthYear[my]) byMonthYear[my] = [];
-      byMonthYear[my].push(parseInt(d, 10));
+      const mIdx = parseInt(m, 10) - 1;
+      const dayNum = parseInt(d, 10);
+      if (mIdx >= 0 && mIdx < 12 && !isNaN(dayNum)) {
+        const key = `${y}-${m}`;
+        if (!byMonthYear.has(key)) {
+          byMonthYear.set(key, { label: `${monthNames[mIdx]} ${y}`, days: [] });
+        }
+        byMonthYear.get(key).days.push(dayNum);
+      }
     }
   });
 
   const monthParts = [];
-  for (const [my, days] of Object.entries(byMonthYear)) {
-    days.sort((a, b) => a - b);
-    if (days.length === 1) {
-      monthParts.push(`${days[0]} ${my}`);
-    } else if (days.length === 2) {
-      monthParts.push(`${days[0]} - ${days[1]} ${my}`);
-    } else {
-      const isContinuous = days.every((d, i) => i === 0 || d === days[i - 1] + 1);
-      if (isContinuous) {
-        monthParts.push(`${days[0]} - ${days[days.length - 1]} ${my}`);
+  for (const { label, days } of byMonthYear.values()) {
+    const uniqueDays = [...new Set(days)].sort((a, b) => a - b);
+    if (uniqueDays.length === 0) continue;
+
+    const ranges = [];
+    let start = uniqueDays[0];
+    let end = uniqueDays[0];
+
+    for (let i = 1; i < uniqueDays.length; i++) {
+      if (uniqueDays[i] === end + 1) {
+        end = uniqueDays[i];
       } else {
-        monthParts.push(`${days.join(', ')} ${my}`);
+        ranges.push(start === end ? `${start}` : `${start}-${end}`);
+        start = uniqueDays[i];
+        end = uniqueDays[i];
       }
     }
+    ranges.push(start === end ? `${start}` : `${start}-${end}`);
+    monthParts.push(`${ranges.join(', ')} ${label}`);
   }
 
-  return monthParts.join(', ');
+  return monthParts.length > 0 ? monthParts.join(', ') : '-';
 };
 
 // Helper: Menghitung rentang tanggal YYYY-MM-DD

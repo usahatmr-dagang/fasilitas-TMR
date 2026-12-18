@@ -25,7 +25,11 @@ import {
   RotateCcw,
   Camera,
   Upload,
-  ZoomIn
+  ZoomIn,
+  Tag,
+  Unlink,
+  ListChecks,
+  Search
 } from 'lucide-react';
 import { db } from '../firebase';
 import { collection, doc, onSnapshot, setDoc, getDoc, addDoc, updateDoc, deleteDoc, writeBatch } from 'firebase/firestore';
@@ -33,6 +37,7 @@ import {
   defaultTitikPromoList,
   promoMapLandmarks,
   mergeTitikWithFirestore,
+  getDefaultLabelDirection,
   PROMO_MAP_VERSION,
   MY_MAPS_SOURCE_URL,
   PROMO_MAP_CENTER
@@ -54,11 +59,32 @@ import {
 const GOOGLE_STREET_URL = 'https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}';
 const GOOGLE_SATELLITE_URL = 'https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}';
 
+// Escape karakter HTML agar nama produk/brand aman dirender di label Leaflet
+const escapeHtml = (str = '') =>
+  String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
+// Ambil daftar ID titik eksplisit yang sudah ditempatkan admin pada suatu promo
+const getExplicitTitikIds = (promo, validTitikIds = null) => {
+  if (!promo) return [];
+  let rawIds = [];
+  if (Array.isArray(promo.titikIds) && promo.titikIds.length > 0) {
+    rawIds = promo.titikIds.filter(Boolean);
+  } else if (promo.titikId) {
+    rawIds = [promo.titikId];
+  }
+  const unique = [...new Set(rawIds)];
+  return validTitikIds ? unique.filter(id => validTitikIds.has(id)) : unique;
+};
+
 /**
- * SISTEM ALOKASI TITIK DINAMIS & ANTI-TABRAKAN (100% BEBAS BENTROK)
- * Aturan Mutlak: PADA TANGGAL YANG SAMA, 1 TITIK HANYA BISA DIISI OLEH 1 PROMO.
- * Jika Need's butuh 2 titik, Need's mengisi TP-001 & TP-002.
- * Maka YUPI otomatis dialokasikan ke TP-003 (TIDAK AKAN PERNAH MENUMPUK DI TP-001).
+ * SISTEM ALOKASI MANUAL OLEH ADMIN & ANTI-TABRAKAN (100% BEBAS BENTROK)
+ * Defaultnya promo yang baru masuk BELUM ditempatkan di titik mana pun.
+ * Hanya promo yang sudah secara eksplisit ditempatkan admin (titikIds / titikId) yang tampil di peta.
  */
 const computeAllocationForDate = (promoList, dateYMD, titikList) => {
   const allocation = {}; // titikId -> promo object
@@ -67,29 +93,20 @@ const computeAllocationForDate = (promoList, dateYMD, titikList) => {
     return { allocation, promoToTitikMap };
   }
 
-  // Ambil semua promo yang aktif pada tanggal ini
   const activePromos = promoList.filter(p => isPromoOnDate(p, dateYMD));
   if (activePromos.length === 0) {
     return { allocation, promoToTitikMap };
   }
 
   const occupied = new Set();
-  const unassigned = [];
   const validTitikIds = new Set(titikList.map(t => t.id));
 
-  // Pass 1: Prioritaskan promo yang SUDAH memiliki titikIds eksplisit dari database / admin
   activePromos.forEach(promo => {
-    let explicitIds = [];
-    if (promo.titikIds && Array.isArray(promo.titikIds) && promo.titikIds.length > 0) {
-      explicitIds = promo.titikIds;
-    } else if (promo.titikId) {
-      explicitIds = [promo.titikId];
-    }
-
+    const explicitIds = getExplicitTitikIds(promo, validTitikIds);
     if (explicitIds.length > 0) {
       const assigned = [];
       explicitIds.forEach(tId => {
-        if (validTitikIds.has(tId) && !occupied.has(tId)) {
+        if (!occupied.has(tId)) {
           occupied.add(tId);
           allocation[tId] = promo;
           assigned.push(tId);
@@ -97,35 +114,7 @@ const computeAllocationForDate = (promoList, dateYMD, titikList) => {
       });
       if (assigned.length > 0) {
         promoToTitikMap[promo.id] = assigned;
-      } else {
-        unassigned.push(promo);
       }
-    } else {
-      unassigned.push(promo);
-    }
-  });
-
-  // Pass 2: Alokasikan promo yang belum memiliki titikIds ke titik kosong berikutnya
-  // Secara non-overlapping (1 titik 1 promo)
-  const allTitikIds = titikList.map(t => t.id);
-
-  unassigned.forEach(promo => {
-    const qty = getPromoRequestedTitikQty(promo, dateYMD);
-    const assigned = [];
-
-    for (const tId of allTitikIds) {
-      if (!occupied.has(tId)) {
-        occupied.add(tId);
-        allocation[tId] = promo;
-        assigned.push(tId);
-        if (assigned.length >= qty) {
-          break;
-        }
-      }
-    }
-
-    if (assigned.length > 0) {
-      promoToTitikMap[promo.id] = assigned;
     }
   });
 
@@ -143,6 +132,13 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
   const [isDragMode, setIsDragMode] = useState(false);
   const [mapLayer, setMapLayer] = useState('street'); // 'street' | 'satellite'
   const [showLandmarks, setShowLandmarks] = useState(true);
+  const [showStandLabels, setShowStandLabels] = useState(true);
+  const [showUnassignedPanel, setShowUnassignedPanel] = useState(false);
+  const [unassignedSearch, setUnassignedSearch] = useState('');
+  const [unassignedFilterMode, setUnassignedFilterMode] = useState('upcoming'); // 'upcoming' | 'selectedDate'
+  const [placingPromoId, setPlacingPromoId] = useState(null);
+  const [selectedAssignPromoId, setSelectedAssignPromoId] = useState('');
+  const [isAssigningTitik, setIsAssigningTitik] = useState(false);
   const [isResettingMyMaps, setIsResettingMyMaps] = useState(false);
   const [titikList, setTitikList] = useState(defaultTitikPromoList);
   const [selectedTitik, setSelectedTitik] = useState(null);
@@ -196,6 +192,7 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
     nama: '',
     zona: '',
     keterangan: '',
+    labelDirection: '',
     lat: 0,
     lng: 0
   });
@@ -247,21 +244,124 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
     return Array.from(zones);
   }, [titikList]);
 
-  // 2. HASIL ALOKASI TITIK PADA TANGGAL TERPILIH (100% BEBAS BENTROK)
-  // Mapping: titikId -> promo object tunggal yang menempati titik ini pada selectedDate
-  const { allocation: bookedTitikOnSelectedDateMap, promoToTitikMap: currentPromoToTitikMap } = useMemo(() => {
+  // 2. HASIL ALOKASI TITIK PADA TANGGAL TERPILIH (HANYA PROMO YANG SUDAH DITEMPATKAN ADMIN)
+  const { allocation: bookedTitikOnSelectedDateMap } = useMemo(() => {
     return computeAllocationForDate(promoList, selectedDate, titikList);
   }, [promoList, selectedDate, titikList]);
 
-  // Statistik Titik pada tanggal terpilih
+  // 2b. DAFTAR PROMO MENDATANG YANG SUDAH DITEMPATKAN PER TITIK (UNTUK LABEL LANGSUNG DI PETA)
+  const assignedUpcomingByTitik = useMemo(() => {
+    const todayYMD = getTodayStr();
+    const validTitikIds = new Set(titikList.map(t => t.id));
+    const map = {};
+
+    promoList.forEach(promo => {
+      const explicitIds = getExplicitTitikIds(promo, validTitikIds);
+      if (explicitIds.length === 0) return;
+
+      const upcomingDates = extractPromoDates(promo).filter(dStr => dStr >= todayYMD);
+      if (upcomingDates.length === 0) return;
+
+      const entry = {
+        id: promo.id,
+        produk: promo.namaProduk || promo.namaPerusahaan || 'Promo',
+        brand: promo.namaPerusahaan || '',
+        dates: upcomingDates,
+        dateSummary: formatDatesSummary(upcomingDates),
+        isActiveOnSelectedDate: upcomingDates.includes(selectedDate),
+        hasBanner: Boolean(
+          promo.hasBanner ||
+          (parseInt(promo.jumlahBanner, 10) > 0) ||
+          (promo.selectedDates && promo.selectedDates.some(d => typeof d === 'object' && parseInt(d?.banner, 10) > 0))
+        ),
+        jumlahBanner: parseInt(promo.jumlahBanner, 10) || (promo.hasBanner ? 1 : 0),
+        rawPromo: promo
+      };
+
+      explicitIds.forEach(tId => {
+        if (!map[tId]) map[tId] = [];
+        map[tId].push(entry);
+      });
+    });
+
+    Object.values(map).forEach(list => {
+      list.sort((a, b) => (a.dates[0] || '').localeCompare(b.dates[0] || ''));
+    });
+
+    return map;
+  }, [promoList, titikList, selectedDate]);
+
+  // 2c. ANTREAN PROMO MENDATANG YANG BELUM DITEMPATKAN (ATAU MASIH KURANG TITIK)
+  const unassignedUpcomingPromos = useMemo(() => {
+    const todayYMD = getTodayStr();
+    const validTitikIds = new Set(titikList.map(t => t.id));
+    const items = [];
+
+    promoList.forEach(promo => {
+      const upcomingDates = extractPromoDates(promo).filter(dStr => dStr >= todayYMD);
+      if (upcomingDates.length === 0) return;
+
+      const assignedIds = getExplicitTitikIds(promo, validTitikIds);
+      const requestedQty = Math.max(
+        1,
+        parseInt(promo.jumlahTitik, 10) || getPromoRequestedTitikQty(promo, upcomingDates[0]) || 1
+      );
+      const remainingQty = Math.max(0, requestedQty - assignedIds.length);
+
+      if (remainingQty > 0) {
+        items.push({
+          id: promo.id,
+          brand: promo.namaPerusahaan || 'Tanpa Brand',
+          produk: promo.namaProduk || promo.namaPerusahaan || 'Produk Promo',
+          dates: upcomingDates,
+          dateSummary: formatDatesSummary(upcomingDates),
+          requestedQty,
+          assignedIds,
+          remainingQty,
+          isOnSelectedDate: upcomingDates.includes(selectedDate),
+          rawPromo: promo
+        });
+      }
+    });
+
+    items.sort((a, b) => (a.dates[0] || '').localeCompare(b.dates[0] || ''));
+    return items;
+  }, [promoList, titikList, selectedDate]);
+
+  // Promo yang sedang aktif dipilih dalam Mode Penempatan di Peta
+  const placingPromo = useMemo(() => {
+    if (!placingPromoId) return null;
+    return unassignedUpcomingPromos.find(p => p.id === placingPromoId) || null;
+  }, [placingPromoId, unassignedUpcomingPromos]);
+
+  // Filter antrean belum ditempatkan untuk panel kiri
+  const filteredUnassignedPromos = useMemo(() => {
+    return unassignedUpcomingPromos.filter(item => {
+      if (unassignedFilterMode === 'selectedDate' && !item.isOnSelectedDate) return false;
+      if (unassignedSearch.trim()) {
+        const q = unassignedSearch.toLowerCase().trim();
+        return (
+          item.brand.toLowerCase().includes(q) ||
+          item.produk.toLowerCase().includes(q) ||
+          item.dateSummary.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [unassignedUpcomingPromos, unassignedFilterMode, unassignedSearch]);
+
+  // Statistik Titik
   const stats = useMemo(() => {
-    const bookedCount = Object.keys(bookedTitikOnSelectedDateMap).length;
+    const bookedOnDateCount = Object.keys(bookedTitikOnSelectedDateMap).length;
+    const scheduledUpcomingCount = Object.keys(assignedUpcomingByTitik).length;
     return {
       total: titikList.length,
-      booked: bookedCount,
-      available: Math.max(0, titikList.length - bookedCount)
+      booked: bookedOnDateCount,
+      scheduled: scheduledUpcomingCount,
+      available: Math.max(0, titikList.length - bookedOnDateCount),
+      unassignedPromos: unassignedUpcomingPromos.length
     };
-  }, [titikList, bookedTitikOnSelectedDateMap]);
+  }, [titikList, bookedTitikOnSelectedDateMap, assignedUpcomingByTitik, unassignedUpcomingPromos]);
 
   // Promo yang aktif pada selectedDate di titik yang sedang diklik (JAMINAN MAKSIMAL 1 PROMO)
   const activePromoOnSelectedTitik = useMemo(() => {
@@ -493,7 +593,96 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
     });
   }, [showLandmarks]);
 
-  // 6. Render Marker Leaflet untuk 81 Titik Stand Promo
+  // Tempatkan promo terdaftar (belum ditempatkan) ke titik stand tertentu (dengan cek anti-bentrok)
+  const handleAssignPromoToTitik = async (promoObj, targetTitik) => {
+    if (!promoObj || !targetTitik) return;
+    const validTitikIds = new Set(titikList.map(t => t.id));
+    const currentIds = getExplicitTitikIds(promoObj, validTitikIds);
+
+    if (currentIds.includes(targetTitik.id)) {
+      showToast(`${promoObj.namaProduk || promoObj.namaPerusahaan} sudah ditempatkan di ${targetTitik.nama}.`, 'error');
+      return;
+    }
+
+    const todayYMD = getTodayStr();
+    const promoDates = extractPromoDates(promoObj).filter(d => d >= todayYMD);
+
+    // Cek anti-bentrok terhadap seluruh promo lain yang sudah ditempatkan di targetTitik
+    const existingAtTarget = assignedUpcomingByTitik[targetTitik.id] || [];
+    for (const dStr of promoDates) {
+      const conflict = existingAtTarget.find(
+        item => item.id !== promoObj.id && item.dates.includes(dStr)
+      );
+      if (conflict) {
+        showToast(
+          `Bentrok di ${targetTitik.nama} pada ${formatShortDate(dStr)} dengan ${conflict.produk} (${conflict.brand})!`,
+          'error'
+        );
+        return;
+      }
+    }
+
+    setIsAssigningTitik(true);
+    try {
+      const updatedIds = [...currentIds, targetTitik.id];
+      await updateDoc(doc(db, 'promoList', promoObj.id), {
+        titikIds: updatedIds,
+        titikId: updatedIds[0],
+        updatedAt: new Date().toISOString()
+      });
+
+      const requestedQty = Math.max(
+        1,
+        parseInt(promoObj.jumlahTitik, 10) || getPromoRequestedTitikQty(promoObj, promoDates[0]) || 1
+      );
+      const produkLabel = promoObj.namaProduk || promoObj.namaPerusahaan || 'Promo';
+
+      if (placingPromoId === promoObj.id && updatedIds.length >= requestedQty) {
+        setPlacingPromoId(null);
+        setSelectedTitik(targetTitik);
+        showToast(`${produkLabel} selesai ditempatkan di ${targetTitik.nama}!`);
+      } else if (placingPromoId === promoObj.id) {
+        const sisa = Math.max(0, requestedQty - updatedIds.length);
+        showToast(`${produkLabel} ditempatkan di ${targetTitik.nama}! Sisa ${sisa} titik lagi — klik pin berikutnya.`);
+      } else {
+        showToast(`${produkLabel} berhasil ditempatkan di ${targetTitik.nama}!`);
+      }
+      setSelectedAssignPromoId('');
+    } catch (err) {
+      console.error('Gagal menempatkan promo ke titik:', err);
+      showToast('Gagal menempatkan promo: ' + err.message, 'error');
+    } finally {
+      setIsAssigningTitik(false);
+    }
+  };
+
+  // Lepaskan promo dari titik ini TANPA menghapus data promo dari database (kembali ke antrean Belum Ditempatkan)
+  const handleUnassignPromoFromTitik = async (promoObj, titikIdToRemove) => {
+    if (!promoObj || !titikIdToRemove) return;
+    const produkLabel = promoObj.namaProduk || promoObj.namaPerusahaan || 'Promo';
+    if (!window.confirm(`Lepaskan "${produkLabel}" dari titik ini? (Data promo tetap aman dan kembali ke daftar Belum Ditempatkan)`)) {
+      return;
+    }
+
+    setIsAssigningTitik(true);
+    try {
+      const currentIds = getExplicitTitikIds(promoObj);
+      const remainingIds = currentIds.filter(id => id !== titikIdToRemove);
+      await updateDoc(doc(db, 'promoList', promoObj.id), {
+        titikIds: remainingIds,
+        titikId: remainingIds[0] || '',
+        updatedAt: new Date().toISOString()
+      });
+      showToast(`${produkLabel} dilepas dari titik dan kembali ke daftar Belum Ditempatkan.`);
+    } catch (err) {
+      console.error('Gagal melepas titik promo:', err);
+      showToast('Gagal melepas titik: ' + err.message, 'error');
+    } finally {
+      setIsAssigningTitik(false);
+    }
+  };
+
+  // 6. Render Marker Leaflet untuk 81 Titik Stand Promo + Label Produk & Tanggal Langsung di Peta
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map) return;
@@ -508,7 +697,9 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
 
     titikList.forEach(titik => {
       const activePromoOnDate = bookedTitikOnSelectedDateMap[titik.id];
-      const isBooked = !!activePromoOnDate;
+      const upcomingEntries = assignedUpcomingByTitik[titik.id] || [];
+      const isBookedOnDate = !!activePromoOnDate;
+      const hasUpcomingPlacement = upcomingEntries.length > 0;
       const isSelected = selectedTitik?.id === titik.id;
       const nomor = titik.nomor || parseInt(titik.id.replace(/\D/g, ''), 10) || 0;
 
@@ -522,17 +713,71 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
 
       const ringDragStyle = isDragMode 
         ? 'ring-4 ring-amber-400 scale-110 shadow-amber-500/50 cursor-grab active:cursor-grabbing' 
-        : isSelected
-          ? 'ring-4 ring-sky-400 scale-125 cursor-pointer'
-          : 'cursor-pointer hover:scale-125';
+        : placingPromo
+          ? 'ring-2 ring-cyan-400 hover:scale-125 cursor-crosshair'
+          : isSelected
+            ? 'ring-4 ring-sky-400 scale-125 cursor-pointer'
+            : 'cursor-pointer hover:scale-125';
+
+      const pinBgClass = isBookedOnDate
+        ? 'bg-rose-600 text-white shadow-rose-600/40 ring-2 ring-rose-300'
+        : hasUpcomingPlacement
+          ? 'bg-cyan-600 text-white shadow-cyan-700/40 ring-2 ring-cyan-300'
+          : 'bg-[#0288D1] text-white shadow-sky-700/40 hover:bg-emerald-600';
+
+      // Label Produk & Tanggal langsung muncul di peta (seperti area biru di koridor)
+      let labelHtml = '';
+      if (showStandLabels && hasUpcomingPlacement && isZoneMatched) {
+        const direction = titik.labelDirection || getDefaultLabelDirection(nomor);
+        const isVertical = direction === 'up' || direction === 'down';
+
+        const rowsHtml = upcomingEntries
+          .map((entry) => {
+            const produkText = escapeHtml(entry.produk);
+            const dateText = escapeHtml(entry.dateSummary);
+            const bgColor = entry.isActiveOnSelectedDate
+              ? 'rgba(225, 29, 72, 0.94)'
+              : 'rgba(8, 145, 178, 0.94)';
+            const borderColor = entry.isActiveOnSelectedDate
+              ? 'rgba(255, 228, 230, 0.95)'
+              : 'rgba(207, 250, 254, 0.95)';
+
+            if (isVertical) {
+              return `
+                <div style="background:${bgColor};color:#ffffff;border:1.5px solid ${borderColor};border-radius:6px;padding:4px 3px;box-shadow:0 2px 6px rgba(15,23,42,0.28);writing-mode:vertical-rl;${direction === 'up' ? 'transform:rotate(180deg);' : ''}white-space:nowrap;line-height:1.15;font-size:9px;letter-spacing:0.01em;">
+                  <span style="font-weight:900;">${produkText}</span>
+                  <span style="opacity:0.92;font-weight:600;"> &bull; ${dateText}</span>
+                </div>
+              `;
+            }
+
+            return `
+              <div style="background:${bgColor};color:#ffffff;border:1.5px solid ${borderColor};border-radius:6px;padding:2px 6px;box-shadow:0 2px 6px rgba(15,23,42,0.28);white-space:nowrap;line-height:1.2;font-size:9.5px;letter-spacing:0.01em;">
+                <span style="font-weight:900;">${produkText}</span>
+                <span style="opacity:0.92;font-weight:600;"> &bull; ${dateText}</span>
+              </div>
+            `;
+          })
+          .join('');
+
+        let posStyle = '';
+        if (direction === 'up') {
+          posStyle = 'position:absolute;bottom:27px;left:50%;transform:translateX(-50%);display:flex;flex-direction:row;align-items:flex-end;gap:2px;';
+        } else if (direction === 'down') {
+          posStyle = 'position:absolute;top:27px;left:50%;transform:translateX(-50%);display:flex;flex-direction:row;align-items:flex-start;gap:2px;';
+        } else if (direction === 'left') {
+          posStyle = 'position:absolute;right:27px;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;align-items:flex-end;gap:2px;';
+        } else {
+          posStyle = 'position:absolute;left:27px;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;align-items:flex-start;gap:2px;';
+        }
+
+        labelHtml = `<div style="${posStyle}z-index:20;pointer-events:auto;">${rowsHtml}</div>`;
+      }
 
       const iconHtml = `
-        <div class="relative flex items-center justify-center transition-transform duration-150 ${ringDragStyle} ${opacityClass}">
-          <div class="w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-black shadow-md border-2 border-white ${
-            isBooked 
-              ? 'bg-rose-600 text-white shadow-rose-600/40 ring-2 ring-rose-400/80' 
-              : 'bg-[#0288D1] text-white shadow-sky-700/40 hover:bg-emerald-600'
-          }">
+        <div class="relative flex items-center justify-center ${opacityClass}" style="width:24px;height:24px;">
+          ${labelHtml}
+          <div class="w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-black shadow-md border-2 border-white transition-transform duration-150 ${ringDragStyle} ${pinBgClass}">
             ${nomor}
           </div>
         </div>
@@ -552,7 +797,7 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
           icon: customIcon,
           draggable: isDragMode,
           title: titik.nama,
-          zIndexOffset: isSelected ? 500 : isBooked ? 200 : 100
+          zIndexOffset: isSelected ? 600 : isBookedOnDate ? 300 : hasUpcomingPlacement ? 200 : 100
         }).addTo(map);
 
         marker.on('dragend', (e) => {
@@ -570,7 +815,7 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
       } else {
         marker.setLatLng([titik.lat, titik.lng]);
         marker.setIcon(customIcon);
-        marker.setZIndexOffset(isSelected ? 500 : isBooked ? 200 : 100);
+        marker.setZIndexOffset(isSelected ? 600 : isBookedOnDate ? 300 : hasUpcomingPlacement ? 200 : 100);
         if (marker.dragging) {
           if (isDragMode) {
             marker.dragging.enable();
@@ -580,30 +825,26 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
         }
       }
 
-      // Selalu perbarui click handler dengan data titik terbaru
+      // Selalu perbarui click handler dengan data titik terbaru & cek Mode Penempatan
       marker.off('click');
       marker.on('click', () => {
+        if (placingPromo) {
+          handleAssignPromoToTitik(placingPromo.rawPromo, titik);
+          return;
+        }
         setSelectedTitik(titik);
+        setSelectedAssignPromoId('');
         setIsBookingFormOpen(false);
         setEditingBookingId(null);
         setEditTitikForm({
           nama: titik.nama || `Stand ${String(titik.nomor).padStart(2, '0')}`,
           zona: titik.zona || '',
           keterangan: titik.keterangan || '',
+          labelDirection: titik.labelDirection || '',
           lat: titik.lat,
           lng: titik.lng
         });
       });
-
-      // Tooltip: Hanya Tanggal, Produk, Brand & Banner
-      let bannerInfo = 'Tanpa Banner';
-      if (activePromoOnDate) {
-        const hasB = Boolean(
-          activePromoOnDate.hasBanner || 
-          (parseInt(activePromoOnDate.jumlahBanner, 10) > 0)
-        );
-        bannerInfo = hasB ? `🚩 Banner (${activePromoOnDate.jumlahBanner || 1})` : '🚫 Tanpa Banner';
-      }
 
       const totalPhotoCount = Math.max(
         0,
@@ -613,23 +854,37 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
         ? `<br/><span style="color:#0369a1;font-size:10px;font-weight:700;">📷 ${totalPhotoCount} Foto Lokasi</span>`
         : '';
 
-      const tooltipContent = isBooked 
-        ? `<div style="font-size: 11px; line-height: 1.4; padding: 4px; min-width: 140px;">
-             <b style="font-size: 12px; color: #064e3b;">${titik.nama} (${titik.kode})</b><br/>
-             <span style="color: #e11d48; font-weight: 800;">📦 ${activePromoOnDate?.namaProduk || 'Produk'}</span><br/>
-             <span style="color: #334155; font-weight: 700;">🏷️ ${activePromoOnDate?.namaPerusahaan || 'Brand'}</span><br/>
-             <span style="color: #0284c7; font-weight: 600;">📅 ${formatShortDate(selectedDate)}</span><br/>
-             <span style="font-weight: 700; color: #b45309;">${bannerInfo}</span>${photoHint}
+      const upcomingListHtml = upcomingEntries
+        .map(
+          (entry) =>
+            `<div style="margin-top:3px;padding-top:3px;border-top:1px solid #e2e8f0;">
+              <span style="color:${entry.isActiveOnSelectedDate ? '#e11d48' : '#0891b2'};font-weight:800;">📦 ${escapeHtml(entry.produk)}</span>
+              ${entry.brand && entry.brand !== entry.produk ? `<span style="color:#475569;font-weight:700;"> (${escapeHtml(entry.brand)})</span>` : ''}<br/>
+              <span style="color:#0284c7;font-weight:600;">📅 ${escapeHtml(entry.dateSummary)}</span>
+            </div>`
+        )
+        .join('');
+
+      const tooltipContent = placingPromo
+        ? `<div style="font-size: 11px; line-height: 1.4; padding: 4px; min-width: 150px;">
+             <b style="font-size: 12px; color: #0e7490;">${escapeHtml(titik.nama)} (${titik.kode})</b><br/>
+             <span style="color: #0891b2; font-weight: 800;">📍 Klik untuk tempatkan: ${escapeHtml(placingPromo.produk)}</span>
+             ${upcomingListHtml}
            </div>`
-        : `<div style="font-size: 11px; line-height: 1.4; padding: 4px;">
-             <b style="font-size: 12px; color: #064e3b;">${titik.nama} (${titik.kode})</b><br/>
-             <span style="color: #0288D1; font-weight: 800;">🔵 Tersedia (Bisa Ditempati)</span>${photoHint}
-           </div>`;
+        : hasUpcomingPlacement
+          ? `<div style="font-size: 11px; line-height: 1.4; padding: 4px; min-width: 160px;">
+               <b style="font-size: 12px; color: #064e3b;">${escapeHtml(titik.nama)} (${titik.kode})</b>
+               ${upcomingListHtml}${photoHint}
+             </div>`
+          : `<div style="font-size: 11px; line-height: 1.4; padding: 4px;">
+               <b style="font-size: 12px; color: #064e3b;">${escapeHtml(titik.nama)} (${titik.kode})</b><br/>
+               <span style="color: #0288D1; font-weight: 800;">🔵 Kosong (Belum Ditempati)</span>${photoHint}
+             </div>`;
 
       marker.bindTooltip(tooltipContent, { offset: [0, -10], direction: 'top' });
     });
 
-  }, [titikList, bookedTitikOnSelectedDateMap, isDragMode, filterZona, selectedDate, selectedTitik]);
+  }, [titikList, bookedTitikOnSelectedDateMap, assignedUpcomingByTitik, isDragMode, filterZona, selectedDate, selectedTitik, showStandLabels, placingPromo]);
 
   // 6b. Ambil Foto Kustom Lokasi On-Demand saat titik dipilih
   useEffect(() => {
@@ -923,6 +1178,7 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
         nama: editTitikForm.nama,
         zona: editTitikForm.zona.trim(),
         keterangan: editTitikForm.keterangan.trim(),
+        labelDirection: editTitikForm.labelDirection || '',
         lat: Number(editTitikForm.lat),
         lng: Number(editTitikForm.lng),
         mapVersion: PROMO_MAP_VERSION
@@ -1192,15 +1448,51 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
 
           {/* Stat Pills */}
           <div className="flex items-center gap-1.5">
-            <span className="text-[11px] font-bold px-2 py-1 rounded-xl bg-sky-100 text-sky-800 border border-sky-200 flex items-center gap-1">
+            <span className="text-[11px] font-bold px-2 py-1 rounded-xl bg-sky-100 text-sky-800 border border-sky-200 flex items-center gap-1" title="Stand yang kosong pada tanggal dipilih">
               <span className="w-2 h-2 rounded-full bg-[#0288D1]"></span>
-              Tersedia: <b>{stats.available}</b>
+              Kosong: <b>{stats.available}</b>
             </span>
-            <span className="text-[11px] font-bold px-2 py-1 rounded-xl bg-rose-100 text-rose-800 border border-rose-200 flex items-center gap-1">
+            <span className="text-[11px] font-bold px-2 py-1 rounded-xl bg-cyan-100 text-cyan-900 border border-cyan-200 flex items-center gap-1" title="Stand yang sudah punya penempatan jadwal mendatang">
+              <span className="w-2 h-2 rounded-full bg-cyan-600"></span>
+              Terjadwal: <b>{stats.scheduled}</b>
+            </span>
+            <span className="text-[11px] font-bold px-2 py-1 rounded-xl bg-rose-100 text-rose-800 border border-rose-200 flex items-center gap-1" title="Stand yang aktif terisi pada tanggal dipilih">
               <span className="w-2 h-2 rounded-full bg-rose-600"></span>
               Terisi: <b>{stats.booked}</b>
             </span>
           </div>
+
+          {/* Tombol Antrean Promo Belum Ditempatkan */}
+          <button
+            type="button"
+            onClick={() => setShowUnassignedPanel(prev => !prev)}
+            className={`px-2.5 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition-all border shadow-sm ${
+              showUnassignedPanel || placingPromo
+                ? 'bg-cyan-600 text-white border-cyan-700'
+                : stats.unassignedPromos > 0
+                  ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
+                  : 'bg-white hover:bg-slate-50 text-slate-600 border-slate-200'
+            }`}
+            title="Lihat & tempatkan promo yang belum dipasang di titik stand"
+          >
+            <ListChecks size={14} />
+            <span>Belum Ditempatkan: <b>{stats.unassignedPromos}</b></span>
+          </button>
+
+          {/* Toggle Label Produk & Tanggal di Peta */}
+          <button
+            type="button"
+            onClick={() => setShowStandLabels(prev => !prev)}
+            className={`px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all border ${
+              showStandLabels
+                ? 'bg-cyan-50 text-cyan-800 border-cyan-300'
+                : 'bg-white hover:bg-slate-50 text-slate-500 border-slate-200'
+            }`}
+            title="Tampilkan / sembunyikan label nama produk & tanggal langsung di peta"
+          >
+            <Tag size={13} />
+            <span>Label Produk</span>
+          </button>
 
           {/* Switch Basemap Jalan / Satelit */}
           <button
@@ -1288,8 +1580,27 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
       {/* Main Map Body & Drawer */}
       <div className="flex-1 relative overflow-hidden flex">
         
+        {/* Floating Banner Mode Penempatan Promo ke Peta */}
+        {placingPromo && (
+          <div className="absolute top-4 left-1/2 -translate-x-1/2 z-[510] bg-cyan-700 text-white px-4 py-2.5 rounded-2xl shadow-2xl flex flex-wrap items-center gap-3 border-2 border-cyan-300 font-bold text-xs animate-in fade-in slide-in-from-top-2 max-w-[92vw]">
+            <MapPin size={16} className="animate-bounce shrink-0 text-cyan-200" />
+            <div className="leading-snug">
+              <span>Mode Penempatan: Klik pin stand untuk menempatkan </span>
+              <span className="underline decoration-cyan-200 font-black">{placingPromo.produk}</span>
+              <span className="text-cyan-100"> ({placingPromo.dateSummary}) &bull; Sisa {placingPromo.remainingQty} titik</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPlacingPromoId(null)}
+              className="px-2.5 py-1 bg-white text-cyan-950 hover:bg-cyan-50 rounded-lg text-xs font-black shadow-sm shrink-0"
+            >
+              Selesai
+            </button>
+          </div>
+        )}
+
         {/* Floating Banner Mode Geser Pin */}
-        {isDragMode && (
+        {isDragMode && !placingPromo && (
           <div className="absolute top-4 left-1/2 -translate-x-1/2 z-[500] bg-amber-500 text-white px-4 py-2 rounded-2xl shadow-xl flex flex-wrap items-center gap-3 border border-amber-400 font-bold text-xs animate-in fade-in slide-in-from-top-2">
             <Move size={15} className="animate-pulse shrink-0" />
             <span>Mode Atur Posisi Aktif: Drag pin ke lokasi baru, tersimpan otomatis.</span>
@@ -1315,6 +1626,139 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
 
         {/* Leaflet Map Canvas */}
         <div ref={mapContainerRef} className="w-full h-full z-0"></div>
+
+        {/* Left Floating Drawer: Antrean Promo Belum Ditempatkan */}
+        {showUnassignedPanel && (
+          <div className="absolute top-3 left-3 bottom-3 w-80 sm:w-96 bg-white/95 backdrop-blur-md rounded-3xl shadow-2xl border border-slate-200/90 z-20 flex flex-col overflow-hidden animate-in slide-in-from-left-4 duration-200">
+            <div className="p-4 border-b border-slate-100 bg-cyan-50/70 flex items-start justify-between gap-2 shrink-0">
+              <div>
+                <h3 className="text-sm font-black text-cyan-950 flex items-center gap-1.5">
+                  <ListChecks size={16} className="text-cyan-700" />
+                  Promo Belum Ditempatkan ({unassignedUpcomingPromos.length})
+                </h3>
+                <p className="text-[11px] text-slate-600 font-medium mt-0.5">
+                  Defaultnya promo belum masuk ke stand. Klik <b>Pilih di Peta</b> lalu klik nomor stand yang diinginkan.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowUnassignedPanel(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-white rounded-xl transition-all"
+                title="Tutup Daftar"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-3 border-b border-slate-100 space-y-2 shrink-0 bg-white">
+              <div className="relative">
+                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={unassignedSearch}
+                  onChange={(e) => setUnassignedSearch(e.target.value)}
+                  placeholder="Cari produk, brand, atau tanggal..."
+                  className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:bg-white focus:border-cyan-500 outline-none"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setUnassignedFilterMode('upcoming')}
+                  className={`py-1 px-2 rounded-lg text-[11px] font-bold transition-all border ${
+                    unassignedFilterMode === 'upcoming'
+                      ? 'bg-cyan-600 text-white border-cyan-700'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  Semua Mendatang ({unassignedUpcomingPromos.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUnassignedFilterMode('selectedDate')}
+                  className={`py-1 px-2 rounded-lg text-[11px] font-bold transition-all border ${
+                    unassignedFilterMode === 'selectedDate'
+                      ? 'bg-cyan-600 text-white border-cyan-700'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  Tgl {formatShortDate(selectedDate)}
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
+              {filteredUnassignedPromos.length > 0 ? (
+                filteredUnassignedPromos.map((item) => {
+                  const isCurrentlyPlacing = placingPromoId === item.id;
+                  return (
+                    <div
+                      key={item.id}
+                      className={`p-3 rounded-2xl border transition-all space-y-2 ${
+                        isCurrentlyPlacing
+                          ? 'bg-cyan-50 border-cyan-500 ring-2 ring-cyan-200 shadow-md'
+                          : 'bg-white border-slate-200 hover:border-cyan-300 shadow-sm'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-xs font-black text-slate-900 leading-snug">{item.produk}</p>
+                          {item.brand && item.brand !== item.produk && (
+                            <p className="text-[11px] font-semibold text-slate-500 truncate">{item.brand}</p>
+                          )}
+                        </div>
+                        <span className="shrink-0 text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
+                          {item.assignedIds.length}/{item.requestedQty} Titik
+                        </span>
+                      </div>
+
+                      <div className="text-[11px] font-bold text-cyan-900 bg-cyan-50/80 border border-cyan-100 px-2.5 py-1.5 rounded-xl flex items-start gap-1.5 leading-snug">
+                        <CalendarIcon size={12} className="text-cyan-600 shrink-0 mt-0.5" />
+                        <span>{item.dateSummary}</span>
+                      </div>
+
+                      {item.assignedIds.length > 0 && (
+                        <div className="text-[10px] font-bold text-emerald-700">
+                          Sudah di: {item.assignedIds.join(', ')}
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={isAssigningTitik}
+                        onClick={() => {
+                          if (isCurrentlyPlacing) {
+                            setPlacingPromoId(null);
+                          } else {
+                            setIsDragMode(false);
+                            setSelectedTitik(null);
+                            setPlacingPromoId(item.id);
+                          }
+                        }}
+                        className={`w-full py-1.5 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all ${
+                          isCurrentlyPlacing
+                            ? 'bg-slate-800 hover:bg-slate-900 text-white'
+                            : 'bg-cyan-600 hover:bg-cyan-700 text-white shadow-sm'
+                        }`}
+                      >
+                        <MapPin size={13} />
+                        {isCurrentlyPlacing
+                          ? 'Sedang Memilih di Peta... (Klik Batal)'
+                          : `Pilih Titik di Peta (Sisa ${item.remainingQty})`}
+                      </button>
+                    </div>
+                  );
+                })
+              ) : (
+                <div className="py-8 px-4 text-center text-xs text-slate-500 bg-slate-50 rounded-2xl border border-slate-200">
+                  <CheckCircle2 size={24} className="text-emerald-500 mx-auto mb-2" />
+                  <p className="font-bold text-slate-700">Semua promo sudah ditempatkan!</p>
+                  <p className="text-[11px] mt-1">Tidak ada promo mendatang yang menunggu penempatan titik.</p>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Floating Detail Drawer (Ketika pin titik diklik) */}
         {selectedTitik && (
@@ -1642,17 +2086,16 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
                               <ArrowRightLeft size={13} /> Pindah Titik
                             </button>
 
-                            {/* Tombol Kunci Titik jika belum dikunci di database */}
-                            {(!activePromoOnSelectedTitik.titikIds || !activePromoOnSelectedTitik.titikIds.includes(selectedTitik.id)) && (
-                              <button
-                                type="button"
-                                onClick={() => handleLockTitikForPromo(activePromoOnSelectedTitik)}
-                                className="px-2 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-xl text-xs font-bold shadow-sm transition-all flex items-center gap-1"
-                                title="Kunci titik ini secara permanen untuk promo ini"
-                              >
-                                <Lock size={12} /> Kunci Titik
-                              </button>
-                            )}
+                            {/* Tombol Lepas dari Titik (Aman, tidak menghapus data promo) */}
+                            <button
+                              type="button"
+                              disabled={isAssigningTitik}
+                              onClick={() => handleUnassignPromoFromTitik(activePromoOnSelectedTitik, selectedTitik.id)}
+                              className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-xl text-xs font-bold shadow-sm transition-all flex items-center gap-1"
+                              title="Lepaskan promo dari titik ini (kembali ke daftar Belum Ditempatkan, data promo tidak dihapus)"
+                            >
+                              <Unlink size={12} /> Lepas Titik
+                            </button>
                           </div>
 
                           <div className="flex items-center gap-1.5">
@@ -1807,6 +2250,40 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
                       Menampilkan jadwal hari ini &amp; mendatang (jadwal yang sudah lewat otomatis disembunyikan):
                     </p>
 
+                    {/* Tempatkan Promo Belum Ditempatkan ke Stand Ini (1 Klik) */}
+                    {unassignedUpcomingPromos.length > 0 && (
+                      <div className="bg-cyan-50/80 border border-cyan-200 rounded-2xl p-3 space-y-2">
+                        <span className="block text-[10px] font-black uppercase tracking-wider text-cyan-900 flex items-center gap-1.5">
+                          <MapPin size={12} className="text-cyan-600" /> Tempatkan Promo Terdaftar ke {selectedTitik.nama}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            value={selectedAssignPromoId}
+                            onChange={(e) => setSelectedAssignPromoId(e.target.value)}
+                            className="flex-1 min-w-0 px-2.5 py-1.5 bg-white border border-cyan-300 rounded-xl text-xs font-bold text-slate-800 outline-none focus:border-cyan-600"
+                          >
+                            <option value="">-- Pilih promo belum ditempatkan ({unassignedUpcomingPromos.length}) --</option>
+                            {unassignedUpcomingPromos.map(p => (
+                              <option key={p.id} value={p.id}>
+                                {p.produk} ({p.dateSummary})
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={!selectedAssignPromoId || isAssigningTitik}
+                            onClick={() => {
+                              const found = unassignedUpcomingPromos.find(p => p.id === selectedAssignPromoId);
+                              if (found) handleAssignPromoToTitik(found.rawPromo, selectedTitik);
+                            }}
+                            className="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-700 disabled:bg-slate-300 text-white rounded-xl text-xs font-black shrink-0 shadow-sm transition-all"
+                          >
+                            {isAssigningTitik ? '...' : 'Pasang'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
                     {/* Tombol Tambah Jadwal Baru */}
                     <button
                       type="button"
@@ -1857,6 +2334,15 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
 
                             {/* Tombol Aksi */}
                             <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                disabled={isAssigningTitik}
+                                onClick={() => handleUnassignPromoFromTitik(item.rawPromo, selectedTitik.id)}
+                                className="p-1.5 text-slate-400 hover:text-amber-700 hover:bg-amber-50 rounded-lg transition-all"
+                                title="Lepas dari Titik Ini (Kembali ke Belum Ditempatkan)"
+                              >
+                                <Unlink size={14} />
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => handleOpenRelocateModal(item.rawPromo)}
@@ -1941,6 +2427,23 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
                       placeholder="Dekat pos security / pohon beringin"
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:bg-white focus:border-emerald-600 outline-none"
                     />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-1">
+                      Arah Label Produk di Peta
+                    </label>
+                    <select
+                      value={editTitikForm.labelDirection || ''}
+                      onChange={(e) => setEditTitikForm({...editTitikForm, labelDirection: e.target.value})}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:bg-white focus:border-emerald-600 outline-none"
+                    >
+                      <option value="">Otomatis (Sesuai Arah Koridor)</option>
+                      <option value="up">Atas (Vertikal ke Atas)</option>
+                      <option value="down">Bawah (Vertikal ke Bawah)</option>
+                      <option value="right">Kanan (Horizontal ke Kanan)</option>
+                      <option value="left">Kiri (Horizontal ke Kiri)</option>
+                    </select>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2 text-[11px] font-mono text-slate-500 bg-slate-50 p-2.5 rounded-xl border border-slate-200">

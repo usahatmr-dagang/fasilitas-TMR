@@ -1377,6 +1377,30 @@ export const promoMapLandmarks = [
 ];
 
 /**
+ * Menentukan arah default label produk & tanggal di peta agar mengikuti koridor jalan
+ * dan tidak saling menumpuk dengan stand di sebelahnya.
+ * - 'up'    : memanjang vertikal ke atas (deretan horizontal atas: Stand 1-8, 14-18, 27-38, 59-61, 68-74)
+ * - 'down'  : memanjang vertikal ke bawah (deretan horizontal bawah: Stand 9, 19-26, 51-58)
+ * - 'right' : memanjang horizontal ke kanan (deretan vertikal: Stand 10-13, 39-50, 62-67, 75-81)
+ */
+export const getDefaultLabelDirection = (nomor) => {
+  const n = Number(nomor) || 0;
+  if (
+    (n >= 1 && n <= 8) ||
+    (n >= 14 && n <= 18) ||
+    (n >= 27 && n <= 38) ||
+    (n >= 59 && n <= 61) ||
+    (n >= 68 && n <= 74)
+  ) {
+    return 'up';
+  }
+  if (n === 9 || (n >= 19 && n <= 26) || (n >= 51 && n <= 58)) {
+    return 'down';
+  }
+  return 'right';
+};
+
+/**
  * Menggabungkan data default Google My Maps (v2) dengan override admin di Firestore (masterTitikPromo).
  * Dokumen Firestore versi lama (sebelum mapVersion >= 2) tidak akan menimpa koordinat baru Google My Maps,
  * namun zona dan keterangan yang pernah diisi admin tetap dipertahankan.
@@ -1405,6 +1429,7 @@ export const mergeTitikWithFirestore = (remotePoints = []) => {
       nama: isCurrentVersion && found.nama ? found.nama : def.nama,
       lat: hasValidCoords ? found.lat : def.lat,
       lng: hasValidCoords ? found.lng : def.lng,
+      labelDirection: found.labelDirection || '',
       customPhotoCount: typeof found.customPhotoCount === 'number' ? found.customPhotoCount : 0,
       removedDefaultPhotoCount: typeof found.removedDefaultPhotoCount === 'number' ? found.removedDefaultPhotoCount : 0,
       mapVersion: isCurrentVersion ? found.mapVersion : def.mapVersion,
