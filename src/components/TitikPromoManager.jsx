@@ -184,14 +184,15 @@ export default function TitikPromoManager({
     };
   }, [titikList, allocationOnDate]);
 
-  // Jadwal Seluruh Tanggal untuk Titik yang sedang dikelola di Modal
+  // Jadwal Aktif & Mendatang untuk Titik yang sedang dikelola di Modal (tanggal lewat disembunyikan)
   const managingTitikSchedules = useMemo(() => {
     if (!managingTitik) return [];
 
+    const todayYMD = getTodayStr();
     const schedulesByPromo = {};
 
     promoList.forEach(promo => {
-      const pDates = extractPromoDates(promo);
+      const pDates = extractPromoDates(promo).filter(dStr => dStr >= todayYMD);
       pDates.forEach(dStr => {
         const { allocation } = computeAllocationForDate(promoList, dStr, titikList);
         if (allocation[managingTitik.id] && allocation[managingTitik.id].id === promo.id) {
@@ -916,7 +917,7 @@ export default function TitikPromoManager({
               <div className="space-y-2 pt-2 border-t border-slate-100">
                 <div className="flex items-center justify-between">
                   <h4 className="text-xs font-black uppercase tracking-wider text-slate-800 flex items-center gap-1.5">
-                    <CalendarIcon size={14} className="text-emerald-700" /> Agenda Seluruh Jadwal Titik Ini
+                    <CalendarIcon size={14} className="text-emerald-700" /> Agenda Jadwal Aktif &amp; Mendatang
                   </h4>
                   <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
                     {managingTitikSchedules.length} Jadwal

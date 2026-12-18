@@ -23,10 +23,12 @@ import {
   Layers,
   ExternalLink,
   RotateCcw,
-  Camera
+  Camera,
+  Upload,
+  ZoomIn
 } from 'lucide-react';
 import { db } from '../firebase';
-import { collection, doc, onSnapshot, setDoc, addDoc, updateDoc, deleteDoc, writeBatch } from 'firebase/firestore';
+import { collection, doc, onSnapshot, setDoc, getDoc, addDoc, updateDoc, deleteDoc, writeBatch } from 'firebase/firestore';
 import {
   defaultTitikPromoList,
   promoMapLandmarks,
@@ -198,6 +200,14 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
     lng: 0
   });
 
+  // State Foto Lokasi per Titik (On-Demand dari koleksi titikPromoPhotos agar peta tetap ringan)
+  const [customPhotos, setCustomPhotos] = useState([]);
+  const [removedDefaultPhotos, setRemovedDefaultPhotos] = useState([]);
+  const [isLoadingPhotos, setIsLoadingPhotos] = useState(false);
+  const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
+  const [lightboxPhoto, setLightboxPhoto] = useState(null);
+  const photoInputRef = useRef(null);
+
   const mapContainerRef = useRef(null);
   const mapInstanceRef = useRef(null);
   const markersRef = useRef({});
@@ -259,14 +269,15 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
     return bookedTitikOnSelectedDateMap[selectedTitik.id] || null;
   }, [selectedTitik, bookedTitikOnSelectedDateMap]);
 
-  // 3. DAFTAR SELURUH JADWAL / AGENDA DI TITIK TERPILIH (LINTAS TANGGAL / HIGH SEASON)
+  // 3. DAFTAR JADWAL AKTIF & MENDATANG DI TITIK TERPILIH (HANYA TANGGAL HARI INI & KE DEPAN)
   const titikSchedules = useMemo(() => {
     if (!selectedTitik) return [];
 
+    const todayYMD = getTodayStr();
     const schedulesByPromo = {};
 
     promoList.forEach(promo => {
-      const pDates = extractPromoDates(promo);
+      const pDates = extractPromoDates(promo).filter(dStr => dStr >= todayYMD);
       pDates.forEach(dStr => {
         const { allocation } = computeAllocationForDate(promoList, dStr, titikList);
         if (allocation[selectedTitik.id] && allocation[selectedTitik.id].id === promo.id) {
@@ -594,8 +605,12 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
         bannerInfo = hasB ? `🚩 Banner (${activePromoOnDate.jumlahBanner || 1})` : '🚫 Tanpa Banner';
       }
 
-      const photoHint = titik.photos && titik.photos.length > 0
-        ? `<br/><span style="color:#0369a1;font-size:10px;font-weight:700;">📷 ${titik.photos.length} Foto Lokasi</span>`
+      const totalPhotoCount = Math.max(
+        0,
+        (titik.photos?.length || 0) - (titik.removedDefaultPhotoCount || 0) + (titik.customPhotoCount || 0)
+      );
+      const photoHint = totalPhotoCount > 0
+        ? `<br/><span style="color:#0369a1;font-size:10px;font-weight:700;">📷 ${totalPhotoCount} Foto Lokasi</span>`
         : '';
 
       const tooltipContent = isBooked 
@@ -615,6 +630,235 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
     });
 
   }, [titikList, bookedTitikOnSelectedDateMap, isDragMode, filterZona, selectedDate, selectedTitik]);
+
+  // 6b. Ambil Foto Kustom Lokasi On-Demand saat titik dipilih
+  useEffect(() => {
+    let cancelled = false;
+    const loadStandPhotos = async () => {
+      if (!selectedTitik?.id) {
+        setCustomPhotos([]);
+        setRemovedDefaultPhotos([]);
+        return;
+      }
+      setIsLoadingPhotos(true);
+      try {
+        const snap = await getDoc(doc(db, 'titikPromoPhotos', selectedTitik.id));
+        if (!cancelled) {
+          if (snap.exists()) {
+            const data = snap.data();
+            setCustomPhotos(Array.isArray(data.customPhotos) ? data.customPhotos : []);
+            setRemovedDefaultPhotos(Array.isArray(data.removedDefaultPhotos) ? data.removedDefaultPhotos : []);
+          } else {
+            setCustomPhotos([]);
+            setRemovedDefaultPhotos([]);
+          }
+        }
+      } catch (err) {
+        console.warn('Gagal memuat foto lokasi stand:', err);
+        if (!cancelled) {
+          setCustomPhotos([]);
+          setRemovedDefaultPhotos([]);
+        }
+      } finally {
+        if (!cancelled) setIsLoadingPhotos(false);
+      }
+    };
+    loadStandPhotos();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedTitik?.id]);
+
+  // Daftar foto gabungan (Foto bawaan My Maps yang belum dihapus + Foto upload admin)
+  const displayedStandPhotos = useMemo(() => {
+    if (!selectedTitik) return [];
+    const defaults = (selectedTitik.photos || [])
+      .filter((url) => !removedDefaultPhotos.includes(url))
+      .map((url, idx) => ({
+        id: url,
+        src: url,
+        label: `${selectedTitik.nama} - Foto ${idx + 1}`,
+        isDefault: true
+      }));
+    const customs = (customPhotos || []).map((item, idx) => ({
+      id: item.id,
+      src: item.dataUrl,
+      label: `${selectedTitik.nama} - Foto Upload ${idx + 1}`,
+      isDefault: false
+    }));
+    return [...defaults, ...customs];
+  }, [selectedTitik, customPhotos, removedDefaultPhotos]);
+
+  // Helper kompresi gambar ringan (maks 900px, JPEG q=0.72) agar aman di Firestore
+  const compressStandPhoto = (file) => {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.readAsDataURL(file);
+      reader.onload = (event) => {
+        const img = new Image();
+        img.src = event.target.result;
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          let { width, height } = img;
+          const MAX_DIM = 900;
+          if (width > MAX_DIM || height > MAX_DIM) {
+            if (width >= height) {
+              height = Math.round((height * MAX_DIM) / width);
+              width = MAX_DIM;
+            } else {
+              width = Math.round((width * MAX_DIM) / height);
+              height = MAX_DIM;
+            }
+          }
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, width, height);
+
+          let dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+          if (dataUrl.length > 180000) {
+            dataUrl = canvas.toDataURL('image/jpeg', 0.56);
+          }
+          resolve(dataUrl);
+        };
+        img.onerror = (err) => reject(err);
+      };
+      reader.onerror = (err) => reject(err);
+    });
+  };
+
+  // Upload 1 atau beberapa foto lokasi ke titik stand terpilih
+  const handleUploadStandPhotos = async (e) => {
+    const files = Array.from(e.target.files || []);
+    if (!selectedTitik || files.length === 0) return;
+
+    const MAX_CUSTOM = 5;
+    if (customPhotos.length >= MAX_CUSTOM) {
+      showToast(`Maksimal ${MAX_CUSTOM} foto tambahan per titik. Hapus foto lama jika ingin mengganti.`, 'error');
+      e.target.value = '';
+      return;
+    }
+
+    const allowedSlots = MAX_CUSTOM - customPhotos.length;
+    const filesToProcess = files.slice(0, allowedSlots);
+
+    setIsUploadingPhoto(true);
+    try {
+      const newItems = [];
+      for (const file of filesToProcess) {
+        if (!file.type.startsWith('image/')) continue;
+        if (file.size > 15 * 1024 * 1024) {
+          showToast(`File ${file.name} terlalu besar (maks 15MB).`, 'error');
+          continue;
+        }
+        const dataUrl = await compressStandPhoto(file);
+        newItems.push({
+          id: `photo-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          dataUrl,
+          uploadedAt: new Date().toISOString()
+        });
+      }
+
+      if (newItems.length === 0) {
+        showToast('Tidak ada file gambar valid yang diupload.', 'error');
+        return;
+      }
+
+      const updatedCustom = [...customPhotos, ...newItems];
+      await setDoc(
+        doc(db, 'titikPromoPhotos', selectedTitik.id),
+        {
+          customPhotos: updatedCustom,
+          removedDefaultPhotos,
+          updatedAt: new Date().toISOString()
+        },
+        { merge: true }
+      );
+
+      // Update penghitung ringan di masterTitikPromo agar tooltip peta akurat
+      await setDoc(
+        doc(db, 'masterTitikPromo', selectedTitik.id),
+        {
+          customPhotoCount: updatedCustom.length,
+          removedDefaultPhotoCount: removedDefaultPhotos.length
+        },
+        { merge: true }
+      );
+
+      setCustomPhotos(updatedCustom);
+      setTitikList(prev =>
+        prev.map(t =>
+          t.id === selectedTitik.id ? { ...t, customPhotoCount: updatedCustom.length } : t
+        )
+      );
+      showToast(`${newItems.length} foto lokasi berhasil ditambahkan ke ${selectedTitik.nama}!`);
+    } catch (err) {
+      console.error('Gagal mengupload foto lokasi:', err);
+      showToast('Gagal menyimpan foto lokasi: ' + err.message, 'error');
+    } finally {
+      setIsUploadingPhoto(false);
+      if (e.target) e.target.value = '';
+    }
+  };
+
+  // Hapus foto lokasi (baik foto upload maupun foto bawaan)
+  const handleDeleteStandPhoto = async (photoItem) => {
+    if (!selectedTitik) return;
+    if (!window.confirm('Hapus foto lokasi ini dari titik stand?')) return;
+
+    setIsUploadingPhoto(true);
+    try {
+      let updatedCustom = customPhotos;
+      let updatedRemoved = removedDefaultPhotos;
+
+      if (photoItem.isDefault) {
+        updatedRemoved = removedDefaultPhotos.includes(photoItem.id)
+          ? removedDefaultPhotos
+          : [...removedDefaultPhotos, photoItem.id];
+      } else {
+        updatedCustom = customPhotos.filter(p => p.id !== photoItem.id);
+      }
+
+      await setDoc(
+        doc(db, 'titikPromoPhotos', selectedTitik.id),
+        {
+          customPhotos: updatedCustom,
+          removedDefaultPhotos: updatedRemoved,
+          updatedAt: new Date().toISOString()
+        },
+        { merge: true }
+      );
+
+      await setDoc(
+        doc(db, 'masterTitikPromo', selectedTitik.id),
+        {
+          customPhotoCount: updatedCustom.length,
+          removedDefaultPhotoCount: updatedRemoved.length
+        },
+        { merge: true }
+      );
+
+      setCustomPhotos(updatedCustom);
+      setRemovedDefaultPhotos(updatedRemoved);
+      setTitikList(prev =>
+        prev.map(t =>
+          t.id === selectedTitik.id
+            ? {
+                ...t,
+                customPhotoCount: updatedCustom.length,
+                removedDefaultPhotoCount: updatedRemoved.length
+              }
+            : t
+        )
+      );
+      showToast('Foto lokasi berhasil dihapus.');
+    } catch (err) {
+      console.error('Gagal menghapus foto lokasi:', err);
+      showToast('Gagal menghapus foto lokasi.', 'error');
+    } finally {
+      setIsUploadingPhoto(false);
+    }
+  };
 
   // Simpan perubahan koordinat/data master titik
   const saveTitikToFirestore = async (titikId, partialData) => {
@@ -1464,45 +1708,95 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
                     )}
                   </div>
 
-                  {/* FOTO LOKASI STAND DARI GOOGLE MY MAPS (JIKA TERSEDIA) */}
-                  {selectedTitik.photos && selectedTitik.photos.length > 0 && (
-                    <div className="bg-sky-50/70 border border-sky-200 rounded-2xl p-3 space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[10px] font-black uppercase tracking-wider text-sky-900 flex items-center gap-1.5">
-                          <Camera size={13} className="text-sky-600" /> Foto Lokasi Lapangan ({selectedTitik.photos.length})
-                        </span>
-                        <span className="text-[10px] font-semibold text-sky-600">Klik foto untuk perbesar</span>
-                      </div>
-                      <div className={`grid gap-2 ${selectedTitik.photos.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
-                        {selectedTitik.photos.map((photoUrl, idx) => (
-                          <a
-                            key={idx}
-                            href={photoUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="block rounded-xl overflow-hidden border border-sky-200 bg-white shadow-sm hover:opacity-90 transition-opacity"
-                          >
-                            <img
-                              src={photoUrl.replace('fife=s16383', 'fife=w600')}
-                              alt={`${selectedTitik.nama} - Foto ${idx + 1}`}
-                              loading="lazy"
-                              referrerPolicy="no-referrer"
-                              onError={(e) => {
-                                e.currentTarget.style.display = 'none';
-                              }}
-                              className="w-full h-32 object-cover"
-                            />
-                          </a>
-                        ))}
+                  {/* FOTO LOKASI STAND (BAWAAN MY MAPS + UPLOAD ADMIN) */}
+                  <div className="bg-sky-50/70 border border-sky-200 rounded-2xl p-3 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-sky-900 flex items-center gap-1.5">
+                        <Camera size={13} className="text-sky-600" /> Foto Lokasi Lapangan ({displayedStandPhotos.length})
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          ref={photoInputRef}
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          multiple
+                          onChange={handleUploadStandPhotos}
+                          className="hidden"
+                        />
+                        <button
+                          type="button"
+                          disabled={isUploadingPhoto}
+                          onClick={() => photoInputRef.current?.click()}
+                          className="px-2.5 py-1 bg-sky-600 hover:bg-sky-700 disabled:bg-slate-400 text-white rounded-lg text-[10px] font-bold flex items-center gap-1 shadow-sm transition-all"
+                          title="Upload foto lokasi untuk titik stand ini (dari PC atau kamera/galeri HP)"
+                        >
+                          {isUploadingPhoto ? <Loader2 size={11} className="animate-spin" /> : <Upload size={11} />}
+                          {isUploadingPhoto ? 'Menyimpan...' : '+ Tambah Foto'}
+                        </button>
                       </div>
                     </div>
-                  )}
 
-                  {/* SEKSI 2: DAFTAR SELURUH JADWAL / AGENDA DI TITIK INI (LINTAS TANGGAL / HIGH SEASON) */}
+                    {isLoadingPhotos ? (
+                      <div className="flex items-center justify-center py-4 text-sky-700 text-xs gap-2">
+                        <Loader2 size={14} className="animate-spin" /> Memuat foto lokasi...
+                      </div>
+                    ) : displayedStandPhotos.length > 0 ? (
+                      <div className={`grid gap-2 ${displayedStandPhotos.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
+                        {displayedStandPhotos.map((photo, idx) => (
+                          <div
+                            key={photo.id || idx}
+                            className="relative group rounded-xl overflow-hidden border border-sky-200 bg-white shadow-sm"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setLightboxPhoto(photo)}
+                              className="block w-full text-left relative"
+                              title="Klik untuk memperbesar foto"
+                            >
+                              <img
+                                src={photo.src}
+                                alt={photo.label}
+                                loading="lazy"
+                                className="w-full h-32 object-cover group-hover:scale-105 transition-transform duration-200"
+                              />
+                              <span className="absolute bottom-1.5 left-1.5 bg-slate-900/70 text-white text-[9px] font-bold px-1.5 py-0.5 rounded flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                                <ZoomIn size={10} /> Perbesar
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isUploadingPhoto}
+                              onClick={() => handleDeleteStandPhoto(photo)}
+                              className="absolute top-1.5 right-1.5 p-1 bg-rose-600/90 hover:bg-rose-700 text-white rounded-lg shadow-sm opacity-90 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
+                              title="Hapus foto ini"
+                            >
+                              <Trash2 size={11} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isUploadingPhoto}
+                        onClick={() => photoInputRef.current?.click()}
+                        className="w-full py-3.5 px-3 border-2 border-dashed border-sky-300 hover:border-sky-500 hover:bg-sky-100/60 rounded-xl text-center transition-all"
+                      >
+                        <p className="text-xs font-bold text-sky-900 flex items-center justify-center gap-1.5">
+                          <Camera size={14} className="text-sky-600" /> Belum ada foto lokasi untuk {selectedTitik.nama}
+                        </p>
+                        <p className="text-[10px] text-sky-700 mt-0.5">
+                          Klik di sini atau tombol <b>+ Tambah Foto</b> untuk unggah foto lapangan (maks 5 foto).
+                        </p>
+                      </button>
+                    )}
+                  </div>
+
+                  {/* SEKSI 2: DAFTAR JADWAL AKTIF & MENDATANG DI TITIK INI */}
                   <div className="space-y-2.5 pt-1">
                     <div className="flex items-center justify-between">
                       <h4 className="text-xs font-black uppercase tracking-wider text-slate-800 flex items-center gap-1.5">
-                        <CalendarIcon size={14} className="text-emerald-700" /> Agenda Seluruh Jadwal di Titik Ini
+                        <CalendarIcon size={14} className="text-emerald-700" /> Agenda Jadwal Aktif &amp; Mendatang
                       </h4>
                       <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
                         {titikSchedules.length} Jadwal
@@ -1510,7 +1804,7 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
                     </div>
 
                     <p className="text-[11px] text-slate-500 font-medium">
-                      Pengaturan slot libur panjang/high season (1 Titik bisa diisi bergantian sesuai tanggalnya):
+                      Menampilkan jadwal hari ini &amp; mendatang (jadwal yang sudah lewat otomatis disembunyikan):
                     </p>
 
                     {/* Tombol Tambah Jadwal Baru */}
@@ -1594,7 +1888,7 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
                       </div>
                     ) : (
                       <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 text-center text-slate-500 text-xs">
-                        Belum ada jadwal promo di titik ini. Titik ini kosong dan bebas di-booking.
+                        Belum ada jadwal promo hari ini atau mendatang di titik ini. Titik ini kosong dan siap di-booking.
                       </div>
                     )}
                   </div>
@@ -1755,6 +2049,40 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
                   {isSavingRelocation ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
                   Simpan Perpindahan Titik
                 </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* LIGHTBOX PREVIEW FOTO LOKASI FULL-SCREEN */}
+        {lightboxPhoto && (
+          <div
+            onClick={() => setLightboxPhoto(null)}
+            className="fixed inset-0 z-[700] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="relative max-w-3xl w-full bg-white rounded-3xl overflow-hidden shadow-2xl border border-slate-200"
+            >
+              <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between">
+                <span className="text-xs sm:text-sm font-black flex items-center gap-2">
+                  <Camera size={15} className="text-sky-400" /> {lightboxPhoto.label}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setLightboxPhoto(null)}
+                  className="p-1.5 rounded-xl bg-white/10 hover:bg-rose-600 text-white transition-all"
+                  title="Tutup Preview"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <div className="bg-slate-950 flex items-center justify-center max-h-[80vh]">
+                <img
+                  src={lightboxPhoto.src}
+                  alt={lightboxPhoto.label}
+                  className="max-h-[80vh] w-auto object-contain"
+                />
               </div>
             </div>
           </div>
