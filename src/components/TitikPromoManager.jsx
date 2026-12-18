@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { db } from '../firebase';
 import { collection, doc, onSnapshot, setDoc, addDoc, updateDoc, deleteDoc } from 'firebase/firestore';
-import { defaultTitikPromoList } from '../data/defaultTitikPromo';
+import { defaultTitikPromoList, mergeTitikWithFirestore, PROMO_MAP_VERSION } from '../data/defaultTitikPromo';
 import {
   monthNames,
   normalizeDateToYMD,
@@ -51,6 +51,7 @@ const computeAllocationForDate = (promoList, dateYMD, titikList) => {
 
   const occupied = new Set();
   const unassigned = [];
+  const validTitikIds = new Set(titikList.map(t => t.id));
 
   // Pass 1: Titik eksplisit
   activePromos.forEach(promo => {
@@ -62,12 +63,17 @@ const computeAllocationForDate = (promoList, dateYMD, titikList) => {
     }
 
     if (explicitIds.length > 0) {
+      let assignedCount = 0;
       explicitIds.forEach(tId => {
-        if (!occupied.has(tId)) {
+        if (validTitikIds.has(tId) && !occupied.has(tId)) {
           occupied.add(tId);
           allocation[tId] = promo;
+          assignedCount++;
         }
       });
+      if (assignedCount === 0) {
+        unassigned.push(promo);
+      }
     } else {
       unassigned.push(promo);
     }
@@ -137,16 +143,12 @@ export default function TitikPromoManager({
     setTimeout(() => setToast(null), 3500);
   };
 
-  // 1. Sinkronisasi Data 100 Titik dari Firestore masterTitikPromo
+  // 1. Sinkronisasi Data 81 Titik Stand dari Firestore masterTitikPromo (Google My Maps v2)
   useEffect(() => {
     const unsub = onSnapshot(collection(db, 'masterTitikPromo'), (snapshot) => {
       if (!snapshot.empty) {
         const remotePoints = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-        const merged = defaultTitikPromoList.map(def => {
-          const found = remotePoints.find(r => r.id === def.id || r.nomor === def.nomor);
-          return found ? { ...def, ...found } : def;
-        });
-        setTitikList(merged);
+        setTitikList(mergeTitikWithFirestore(remotePoints));
       } else {
         setTitikList(defaultTitikPromoList);
       }
@@ -415,7 +417,8 @@ export default function TitikPromoManager({
         zona: masterForm.zona.trim(),
         keterangan: masterForm.keterangan.trim(),
         lat: Number(masterForm.lat),
-        lng: Number(masterForm.lng)
+        lng: Number(masterForm.lng),
+        mapVersion: PROMO_MAP_VERSION
       };
       await setDoc(doc(db, 'masterTitikPromo', editingMasterTitik.id), payload, { merge: true });
       setTitikList(prev => prev.map(t => t.id === editingMasterTitik.id ? { ...t, ...payload } : t));
@@ -450,7 +453,7 @@ export default function TitikPromoManager({
           <div>
             <h2 className="text-xl font-black text-emerald-950 flex items-center gap-2.5">
               <Layers size={22} className="text-emerald-600" />
-              Kelola 100 Titik Promo Ragunan
+              Kelola {stats.total} Titik Stand Promo Ragunan
             </h2>
             <p className="text-xs text-slate-500 font-medium mt-0.5">
               Dashboard operasional untuk mengatur jadwal brand, produk, dan banner di setiap titik promo.

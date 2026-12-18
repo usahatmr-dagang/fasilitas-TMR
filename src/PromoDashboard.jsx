@@ -1047,7 +1047,7 @@ export default function PromoDashboard({ onNavigate }) {
                 : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200'
             }`}
           >
-            <Layers size={18} /> Kelola 100 Titik
+            <Layers size={18} /> Kelola 81 Titik
           </button>
           <button 
             type="button"
@@ -1060,7 +1060,7 @@ export default function PromoDashboard({ onNavigate }) {
             }}
             className="flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold transition-all shadow-md shadow-emerald-600/20"
           >
-            <MapPin size={18} /> Peta 100 Titik Promo
+            <MapPin size={18} /> Peta 81 Titik Promo
           </button>
           <button 
             onClick={() => setShowSettings(true)}
@@ -1123,7 +1123,7 @@ export default function PromoDashboard({ onNavigate }) {
                       className={`px-3 py-1.5 text-xs font-bold rounded-lg border flex items-center gap-1.5 ${viewMode === 'titik' ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-emerald-700 border-emerald-200 hover:bg-emerald-50'}`}
                     >
                       <Layers size={13} />
-                      Kelola 100 Titik
+                      Kelola 81 Titik
                     </button>
                   </div>
                 </div>

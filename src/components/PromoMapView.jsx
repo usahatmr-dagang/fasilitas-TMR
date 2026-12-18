@@ -19,11 +19,22 @@ import {
   AlertTriangle,
   ArrowRightLeft,
   Lock,
-  Check
+  Check,
+  Layers,
+  ExternalLink,
+  RotateCcw,
+  Camera
 } from 'lucide-react';
 import { db } from '../firebase';
-import { collection, doc, onSnapshot, setDoc, addDoc, updateDoc, deleteDoc } from 'firebase/firestore';
-import { defaultTitikPromoList } from '../data/defaultTitikPromo';
+import { collection, doc, onSnapshot, setDoc, addDoc, updateDoc, deleteDoc, writeBatch } from 'firebase/firestore';
+import {
+  defaultTitikPromoList,
+  promoMapLandmarks,
+  mergeTitikWithFirestore,
+  PROMO_MAP_VERSION,
+  MY_MAPS_SOURCE_URL,
+  PROMO_MAP_CENTER
+} from '../data/defaultTitikPromo';
 import {
   monthNames,
   normalizeDateToYMD,
@@ -37,8 +48,9 @@ import {
   generateDatesRange
 } from '../utils/promoDateHelper';
 
-// Konfigurasi Google Street (Roadmap) khusus kawasan Ragunan
+// Konfigurasi Google Street (Roadmap) & Satelit Hybrid khusus kawasan Ragunan
 const GOOGLE_STREET_URL = 'https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}';
+const GOOGLE_SATELLITE_URL = 'https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}';
 
 /**
  * SISTEM ALOKASI TITIK DINAMIS & ANTI-TABRAKAN (100% BEBAS BENTROK)
@@ -61,6 +73,7 @@ const computeAllocationForDate = (promoList, dateYMD, titikList) => {
 
   const occupied = new Set();
   const unassigned = [];
+  const validTitikIds = new Set(titikList.map(t => t.id));
 
   // Pass 1: Prioritaskan promo yang SUDAH memiliki titikIds eksplisit dari database / admin
   activePromos.forEach(promo => {
@@ -74,7 +87,7 @@ const computeAllocationForDate = (promoList, dateYMD, titikList) => {
     if (explicitIds.length > 0) {
       const assigned = [];
       explicitIds.forEach(tId => {
-        if (!occupied.has(tId)) {
+        if (validTitikIds.has(tId) && !occupied.has(tId)) {
           occupied.add(tId);
           allocation[tId] = promo;
           assigned.push(tId);
@@ -126,24 +139,27 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
   const [selectedDate, setSelectedDate] = useState(initialDate ? normalizeDateToYMD(initialDate) : getTodayStr());
   const [filterZona, setFilterZona] = useState('SEMUA');
   const [isDragMode, setIsDragMode] = useState(false);
+  const [mapLayer, setMapLayer] = useState('street'); // 'street' | 'satellite'
+  const [showLandmarks, setShowLandmarks] = useState(true);
+  const [isResettingMyMaps, setIsResettingMyMaps] = useState(false);
   const [titikList, setTitikList] = useState(defaultTitikPromoList);
   const [selectedTitik, setSelectedTitik] = useState(null);
 
-  // Auto-focus ke initialTitikId jika diarahkan dari dashboard 100 Titik
+  // Auto-focus ke initialTitikId jika diarahkan dari dashboard Kelola Titik
   useEffect(() => {
     if (initialTitikId && titikList && titikList.length > 0) {
       const found = titikList.find(t => t.id === initialTitikId || t.nomor === Number(initialTitikId) || t.kode === initialTitikId);
       if (found) {
         setSelectedTitik(found);
         setEditTitikForm({
-          nama: found.nama || `Titik Promo ${String(found.nomor).padStart(2, '0')}`,
+          nama: found.nama || `Stand ${String(found.nomor).padStart(2, '0')}`,
           zona: found.zona || '',
           keterangan: found.keterangan || '',
           lat: found.lat,
           lng: found.lng
         });
         if (mapInstanceRef.current) {
-          mapInstanceRef.current.setView([found.lat, found.lng], 17, { animate: true });
+          mapInstanceRef.current.setView([found.lat, found.lng], 19, { animate: true });
         }
       }
     }
@@ -186,22 +202,19 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
   const mapInstanceRef = useRef(null);
   const markersRef = useRef({});
   const tileLayerRef = useRef(null);
+  const landmarksLayerRef = useRef(null);
 
   const showToast = (msg, type = 'success') => {
     setToast({ msg, type });
     setTimeout(() => setToast(null), 3500);
   };
 
-  // 1. Sinkronisasi Data 100 Titik dari Firestore
+  // 1. Sinkronisasi Data 81 Titik Stand Promo (Google My Maps v2 + Firestore override)
   useEffect(() => {
     const unsub = onSnapshot(collection(db, 'masterTitikPromo'), (snapshot) => {
       if (!snapshot.empty) {
         const remotePoints = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-        const merged = defaultTitikPromoList.map(def => {
-          const found = remotePoints.find(r => r.id === def.id || r.nomor === def.nomor);
-          return found ? { ...def, ...found } : def;
-        });
-        setTitikList(merged);
+        setTitikList(mergeTitikWithFirestore(remotePoints));
       } else {
         setTitikList(defaultTitikPromoList);
       }
@@ -327,7 +340,7 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
     return { hasConflict: false };
   }, [selectedTitik, activeFormDates, promoList, titikList, editingBookingId]);
 
-  // 5. Inisialisasi Peta Leaflet Khusus Kawasan Ragunan
+  // 5. Inisialisasi Peta Leaflet Khusus Kawasan Ragunan (Sesuai Google My Maps)
   useEffect(() => {
     if (!mapContainerRef.current) return;
 
@@ -338,10 +351,10 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
       );
 
       const map = L.map(mapContainerRef.current, {
-        center: [-6.3115, 106.8200],
-        zoom: 16,
+        center: PROMO_MAP_CENTER,
+        zoom: 17,
         minZoom: 15,
-        maxZoom: 18,
+        maxZoom: 21,
         maxBounds: ragunanBounds,
         maxBoundsViscosity: 1.0,
         zoomControl: false,
@@ -354,11 +367,20 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
         attribution: '&copy; Google Maps',
         bounds: ragunanBounds,
         minZoom: 15,
-        maxZoom: 18,
+        maxNativeZoom: 20,
+        maxZoom: 21,
         updateWhenIdle: true,
         updateWhenZooming: false,
         keepBuffer: 1
       }).addTo(map);
+
+      landmarksLayerRef.current = L.layerGroup().addTo(map);
+
+      // Fit awal agar semua 81 titik stand Google My Maps terlihat proporsional
+      if (!initialTitikId && defaultTitikPromoList.length > 0) {
+        const standBounds = L.latLngBounds(defaultTitikPromoList.map(t => [t.lat, t.lng]));
+        map.fitBounds(standBounds, { padding: [36, 36], maxZoom: 17 });
+      }
 
       mapInstanceRef.current = map;
     }
@@ -367,11 +389,100 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
       if (mapInstanceRef.current) {
         mapInstanceRef.current.remove();
         mapInstanceRef.current = null;
+        tileLayerRef.current = null;
+        landmarksLayerRef.current = null;
       }
     };
   }, []);
 
-  // 6. Render Marker Leaflet untuk 100 Titik
+  // 5b. Ganti Basemap (Peta Jalan vs Satelit Hybrid)
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+
+    const ragunanBounds = L.latLngBounds(
+      L.latLng(-6.3210, 106.8130),
+      L.latLng(-6.3030, 106.8270)
+    );
+
+    if (tileLayerRef.current) {
+      map.removeLayer(tileLayerRef.current);
+    }
+
+    const url = mapLayer === 'satellite' ? GOOGLE_SATELLITE_URL : GOOGLE_STREET_URL;
+    tileLayerRef.current = L.tileLayer(url, {
+      attribution: '&copy; Google Maps',
+      bounds: ragunanBounds,
+      minZoom: 15,
+      maxNativeZoom: 20,
+      maxZoom: 21,
+      updateWhenIdle: true,
+      updateWhenZooming: false,
+      keepBuffer: 1
+    }).addTo(map);
+    tileLayerRef.current.bringToBack();
+  }, [mapLayer]);
+
+  // 5c. Render Layer Tanda-tanda / Patokan Lapangan dari Google My Maps (22 Landmark)
+  useEffect(() => {
+    const layer = landmarksLayerRef.current;
+    if (!layer) return;
+
+    layer.clearLayers();
+    if (!showLandmarks) return;
+
+    promoMapLandmarks.forEach((lm) => {
+      let iconHtml = '';
+      let iconSize = [16, 16];
+      let iconAnchor = [8, 8];
+
+      if (lm.type === 'office' || lm.type === 'bike' || lm.type === 'toilet') {
+        const emoji = lm.type === 'office' ? '🏢' : lm.type === 'bike' ? '🚲' : '🚻';
+        iconHtml = `
+          <div style="display:flex;align-items:center;gap:4px;white-space:nowrap;transform:translate(-12px,-12px);">
+            <span style="width:22px;height:22px;border-radius:9999px;background:${lm.color};color:#fff;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.35);display:inline-flex;align-items:center;justify-content:center;font-size:11px;">
+              ${emoji}
+            </span>
+            <span style="background:rgba(15,23,42,0.86);color:#fff;font-size:9px;font-weight:800;padding:2px 6px;border-radius:6px;border:1px solid rgba(255,255,255,0.25);box-shadow:0 1px 4px rgba(0,0,0,0.3);letter-spacing:0.02em;">
+              ${lm.label}
+            </span>
+          </div>
+        `;
+        iconSize = [24, 24];
+        iconAnchor = [12, 12];
+      } else {
+        iconHtml = `
+          <div style="width:12px;height:12px;border-radius:9999px;background:${lm.color};border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,0.4);"></div>
+        `;
+        iconSize = [12, 12];
+        iconAnchor = [6, 6];
+      }
+
+      const lmIcon = L.divIcon({
+        className: 'custom-landmark-pin',
+        html: iconHtml,
+        iconSize,
+        iconAnchor
+      });
+
+      const lmMarker = L.marker([lm.lat, lm.lng], {
+        icon: lmIcon,
+        zIndexOffset: lm.showLabel ? -10 : -80
+      });
+
+      lmMarker.bindTooltip(
+        `<div style="font-size:11px;line-height:1.35;padding:2px 4px;">
+          <b style="color:${lm.color};">📍 ${lm.label}</b><br/>
+          <span style="color:#64748b;font-size:10px;">Tanda Patokan Google My Maps</span>
+        </div>`,
+        { offset: [0, -8], direction: 'top' }
+      );
+
+      lmMarker.addTo(layer);
+    });
+  }, [showLandmarks]);
+
+  // 6. Render Marker Leaflet untuk 81 Titik Stand Promo
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map) return;
@@ -387,6 +498,7 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
     titikList.forEach(titik => {
       const activePromoOnDate = bookedTitikOnSelectedDateMap[titik.id];
       const isBooked = !!activePromoOnDate;
+      const isSelected = selectedTitik?.id === titik.id;
       const nomor = titik.nomor || parseInt(titik.id.replace(/\D/g, ''), 10) || 0;
 
       const isZoneMatched = filterZona === 'SEMUA' 
@@ -399,14 +511,16 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
 
       const ringDragStyle = isDragMode 
         ? 'ring-4 ring-amber-400 scale-110 shadow-amber-500/50 cursor-grab active:cursor-grabbing' 
-        : 'cursor-pointer hover:scale-125';
+        : isSelected
+          ? 'ring-4 ring-sky-400 scale-125 cursor-pointer'
+          : 'cursor-pointer hover:scale-125';
 
       const iconHtml = `
         <div class="relative flex items-center justify-center transition-transform duration-150 ${ringDragStyle} ${opacityClass}">
           <div class="w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-black shadow-md border-2 border-white ${
             isBooked 
               ? 'bg-rose-600 text-white shadow-rose-600/40 ring-2 ring-rose-400/80' 
-              : 'bg-emerald-600 text-white shadow-emerald-600/40 hover:bg-emerald-500'
+              : 'bg-[#0288D1] text-white shadow-sky-700/40 hover:bg-emerald-600'
           }">
             ${nomor}
           </div>
@@ -426,37 +540,26 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
         marker = L.marker([titik.lat, titik.lng], {
           icon: customIcon,
           draggable: isDragMode,
-          title: titik.nama
+          title: titik.nama,
+          zIndexOffset: isSelected ? 500 : isBooked ? 200 : 100
         }).addTo(map);
-
-        marker.on('click', () => {
-          setSelectedTitik(titik);
-          setIsBookingFormOpen(false);
-          setEditingBookingId(null);
-          setEditTitikForm({
-            nama: titik.nama || `Titik Promo ${String(titik.nomor).padStart(2, '0')}`,
-            zona: titik.zona || '',
-            keterangan: titik.keterangan || '',
-            lat: titik.lat,
-            lng: titik.lng
-          });
-        });
 
         marker.on('dragend', (e) => {
           const newPos = e.target.getLatLng();
-          const updatedLat = Number(newPos.lat.toFixed(6));
-          const updatedLng = Number(newPos.lng.toFixed(6));
+          const updatedLat = Number(newPos.lat.toFixed(7));
+          const updatedLng = Number(newPos.lng.toFixed(7));
           
-          setSelectedTitik(prev => prev && prev.id === titik.id ? { ...prev, lat: updatedLat, lng: updatedLng } : prev);
+          setSelectedTitik(prev => prev && prev.id === titik.id ? { ...prev, lat: updatedLat, lng: updatedLng, mapVersion: PROMO_MAP_VERSION } : prev);
           setEditTitikForm(prev => ({ ...prev, lat: updatedLat, lng: updatedLng }));
-          setTitikList(prev => prev.map(t => t.id === titik.id ? { ...t, lat: updatedLat, lng: updatedLng } : t));
-          saveTitikToFirestore(titik.id, { lat: updatedLat, lng: updatedLng });
+          setTitikList(prev => prev.map(t => t.id === titik.id ? { ...t, lat: updatedLat, lng: updatedLng, mapVersion: PROMO_MAP_VERSION } : t));
+          saveTitikToFirestore(titik.id, { lat: updatedLat, lng: updatedLng, mapVersion: PROMO_MAP_VERSION });
         });
 
         markersRef.current[titik.id] = marker;
       } else {
         marker.setLatLng([titik.lat, titik.lng]);
         marker.setIcon(customIcon);
+        marker.setZIndexOffset(isSelected ? 500 : isBooked ? 200 : 100);
         if (marker.dragging) {
           if (isDragMode) {
             marker.dragging.enable();
@@ -465,6 +568,21 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
           }
         }
       }
+
+      // Selalu perbarui click handler dengan data titik terbaru
+      marker.off('click');
+      marker.on('click', () => {
+        setSelectedTitik(titik);
+        setIsBookingFormOpen(false);
+        setEditingBookingId(null);
+        setEditTitikForm({
+          nama: titik.nama || `Stand ${String(titik.nomor).padStart(2, '0')}`,
+          zona: titik.zona || '',
+          keterangan: titik.keterangan || '',
+          lat: titik.lat,
+          lng: titik.lng
+        });
+      });
 
       // Tooltip: Hanya Tanggal, Produk, Brand & Banner
       let bannerInfo = 'Tanpa Banner';
@@ -476,33 +594,78 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
         bannerInfo = hasB ? `🚩 Banner (${activePromoOnDate.jumlahBanner || 1})` : '🚫 Tanpa Banner';
       }
 
+      const photoHint = titik.photos && titik.photos.length > 0
+        ? `<br/><span style="color:#0369a1;font-size:10px;font-weight:700;">📷 ${titik.photos.length} Foto Lokasi</span>`
+        : '';
+
       const tooltipContent = isBooked 
         ? `<div style="font-size: 11px; line-height: 1.4; padding: 4px; min-width: 140px;">
-             <b style="font-size: 12px; color: #064e3b;">${titik.nama}</b><br/>
+             <b style="font-size: 12px; color: #064e3b;">${titik.nama} (${titik.kode})</b><br/>
              <span style="color: #e11d48; font-weight: 800;">📦 ${activePromoOnDate?.namaProduk || 'Produk'}</span><br/>
              <span style="color: #334155; font-weight: 700;">🏷️ ${activePromoOnDate?.namaPerusahaan || 'Brand'}</span><br/>
              <span style="color: #0284c7; font-weight: 600;">📅 ${formatShortDate(selectedDate)}</span><br/>
-             <span style="font-weight: 700; color: #b45309;">${bannerInfo}</span>
+             <span style="font-weight: 700; color: #b45309;">${bannerInfo}</span>${photoHint}
            </div>`
         : `<div style="font-size: 11px; line-height: 1.4; padding: 4px;">
-             <b style="font-size: 12px; color: #064e3b;">${titik.nama}</b><br/>
-             <span style="color: #059669; font-weight: 800;">🟢 Tersedia (Bisa Ditempati)</span>
+             <b style="font-size: 12px; color: #064e3b;">${titik.nama} (${titik.kode})</b><br/>
+             <span style="color: #0288D1; font-weight: 800;">🔵 Tersedia (Bisa Ditempati)</span>${photoHint}
            </div>`;
 
       marker.bindTooltip(tooltipContent, { offset: [0, -10], direction: 'top' });
     });
 
-  }, [titikList, bookedTitikOnSelectedDateMap, isDragMode, filterZona, selectedDate]);
+  }, [titikList, bookedTitikOnSelectedDateMap, isDragMode, filterZona, selectedDate, selectedTitik]);
 
   // Simpan perubahan koordinat/data master titik
   const saveTitikToFirestore = async (titikId, partialData) => {
     try {
       const docRef = doc(db, 'masterTitikPromo', titikId);
-      await setDoc(docRef, partialData, { merge: true });
+      await setDoc(docRef, { ...partialData, mapVersion: PROMO_MAP_VERSION }, { merge: true });
       showToast('Posisi titik tersimpan!');
     } catch (err) {
       console.error("Gagal menyimpan titik:", err);
       showToast('Perubahan tersimpan lokal!', 'info');
+    }
+  };
+
+  // Reset seluruh koordinat 81 stand ke koordinat resmi Google My Maps
+  const handleResetToMyMaps = async () => {
+    if (!window.confirm('Kembalikan posisi seluruh 81 titik stand ke koordinat resmi Google My Maps? (Data booking & zona tidak akan terhapus)')) {
+      return;
+    }
+    setIsResettingMyMaps(true);
+    try {
+      const batch = writeBatch(db);
+      defaultTitikPromoList.forEach((def) => {
+        const docRef = doc(db, 'masterTitikPromo', def.id);
+        batch.set(
+          docRef,
+          {
+            lat: def.lat,
+            lng: def.lng,
+            nama: def.nama,
+            mapVersion: PROMO_MAP_VERSION
+          },
+          { merge: true }
+        );
+      });
+      await batch.commit();
+      setTitikList(prev =>
+        defaultTitikPromoList.map(def => {
+          const existing = prev.find(p => p.id === def.id);
+          return {
+            ...def,
+            zona: existing?.zona || def.zona,
+            keterangan: existing?.keterangan || def.keterangan
+          };
+        })
+      );
+      showToast('Seluruh 81 titik stand berhasil dikembalikan ke koordinat Google My Maps!');
+    } catch (err) {
+      console.error('Gagal reset ke Google My Maps:', err);
+      showToast('Gagal sinkronisasi ke Firestore, tampilan lokal tetap memakai Google My Maps.', 'error');
+    } finally {
+      setIsResettingMyMaps(false);
     }
   };
 
@@ -517,7 +680,8 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
         zona: editTitikForm.zona.trim(),
         keterangan: editTitikForm.keterangan.trim(),
         lat: Number(editTitikForm.lat),
-        lng: Number(editTitikForm.lng)
+        lng: Number(editTitikForm.lng),
+        mapVersion: PROMO_MAP_VERSION
       };
 
       await saveTitikToFirestore(selectedTitik.id, payload);
@@ -732,24 +896,27 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
       )}
 
       {/* Top Header Bar */}
-      <header className="bg-white border-b border-slate-200 px-6 py-3 flex flex-wrap items-center justify-between gap-3 shadow-sm shrink-0">
+      <header className="bg-white border-b border-slate-200 px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3 shadow-sm shrink-0">
         <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center font-black">
+          <div className="w-9 h-9 rounded-2xl bg-sky-100 text-sky-700 flex items-center justify-center font-black">
             <MapPin size={20} />
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-base sm:text-lg font-black text-emerald-950">Peta 100 Titik Promo Ragunan</h2>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="text-base sm:text-lg font-black text-emerald-950">Peta {titikList.length} Titik Stand Promo TMR</h2>
+              <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 border border-sky-200">
+                Google My Maps
+              </span>
               <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
                 1 Titik 1 Promo &bull; Anti-Bentrok
               </span>
             </div>
-            <p className="text-[11px] text-slate-500 font-medium">Setiap titik hanya diisi 1 produk per hari. Klik pin untuk cek tanggal & status banner.</p>
+            <p className="text-[11px] text-slate-500 font-medium">Titik stand 1&ndash;{titikList.length} mengikuti lokasi peta Google My Maps. Klik pin untuk cek jadwal &amp; foto lokasi.</p>
           </div>
         </div>
 
         {/* Filter Tanggal, Zona & Stat Badges */}
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           
           {/* Kalender Selector Tanggal */}
           <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-xl shadow-inner">
@@ -781,8 +948,8 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
 
           {/* Stat Pills */}
           <div className="flex items-center gap-1.5">
-            <span className="text-[11px] font-bold px-2 py-1 rounded-xl bg-emerald-100 text-emerald-800 border border-emerald-200 flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-emerald-600"></span>
+            <span className="text-[11px] font-bold px-2 py-1 rounded-xl bg-sky-100 text-sky-800 border border-sky-200 flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full bg-[#0288D1]"></span>
               Tersedia: <b>{stats.available}</b>
             </span>
             <span className="text-[11px] font-bold px-2 py-1 rounded-xl bg-rose-100 text-rose-800 border border-rose-200 flex items-center gap-1">
@@ -790,6 +957,35 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
               Terisi: <b>{stats.booked}</b>
             </span>
           </div>
+
+          {/* Switch Basemap Jalan / Satelit */}
+          <button
+            type="button"
+            onClick={() => setMapLayer(prev => prev === 'street' ? 'satellite' : 'street')}
+            className={`px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all border ${
+              mapLayer === 'satellite'
+                ? 'bg-emerald-700 text-white border-emerald-800 shadow-sm'
+                : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
+            }`}
+            title="Ganti tampilan Peta Jalan / Satelit"
+          >
+            <Layers size={13} />
+            {mapLayer === 'satellite' ? 'Satelit' : 'Peta'}
+          </button>
+
+          {/* Toggle Tanda-tanda Landmark */}
+          <button
+            type="button"
+            onClick={() => setShowLandmarks(prev => !prev)}
+            className={`px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all border ${
+              showLandmarks
+                ? 'bg-rose-50 text-rose-700 border-rose-200'
+                : 'bg-white hover:bg-slate-50 text-slate-500 border-slate-200'
+            }`}
+            title="Tampilkan / sembunyikan tanda patokan (Kantor Pengelola, Sepeda Listrik, Toilet, dll)"
+          >
+            <span>📍 Tanda ({promoMapLandmarks.length})</span>
+          </button>
 
           {/* Mode Geser Pin Toggle */}
           <button 
@@ -806,19 +1002,31 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
             {isDragMode ? 'Geser Pin Aktif' : 'Atur Posisi'}
           </button>
 
-          {/* Tombol Cepat Kembali ke Pusat Ragunan */}
+          {/* Tombol Cepat Kembali ke Pusat Peta Stand */}
           <button 
             type="button"
             onClick={() => {
-              if (mapInstanceRef.current) {
-                mapInstanceRef.current.setView([-6.3115, 106.8200], 16, { animate: true });
+              if (mapInstanceRef.current && titikList.length > 0) {
+                const bounds = L.latLngBounds(titikList.map(t => [t.lat, t.lng]));
+                mapInstanceRef.current.fitBounds(bounds, { padding: [36, 36], maxZoom: 17, animate: true });
               }
             }}
             className="px-2.5 py-1.5 rounded-xl text-xs font-bold text-slate-600 hover:text-emerald-700 bg-white hover:bg-slate-50 border border-slate-200 transition-all shadow-sm"
-            title="Pusatkan kembali ke kawasan Ragunan"
+            title="Pusatkan kembali ke seluruh titik stand Ragunan"
           >
-            🎯 Pusat TMR
+            🎯 Pusat Peta
           </button>
+
+          {/* Link Buka Google My Maps Asli */}
+          <a
+            href={MY_MAPS_SOURCE_URL}
+            target="_blank"
+            rel="noreferrer"
+            className="px-2.5 py-1.5 rounded-xl text-xs font-bold text-sky-700 hover:text-sky-900 bg-sky-50 hover:bg-sky-100 border border-sky-200 transition-all flex items-center gap-1"
+            title="Buka peta referensi di Google My Maps"
+          >
+            <ExternalLink size={12} /> My Maps
+          </a>
 
           {/* Close Map Modal */}
           {onClose && (
@@ -838,9 +1046,19 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
         
         {/* Floating Banner Mode Geser Pin */}
         {isDragMode && (
-          <div className="absolute top-4 left-1/2 -translate-x-1/2 z-[500] bg-amber-500 text-white px-4 py-2 rounded-2xl shadow-xl flex items-center gap-3 border border-amber-400 font-bold text-xs animate-in fade-in slide-in-from-top-2">
+          <div className="absolute top-4 left-1/2 -translate-x-1/2 z-[500] bg-amber-500 text-white px-4 py-2 rounded-2xl shadow-xl flex flex-wrap items-center gap-3 border border-amber-400 font-bold text-xs animate-in fade-in slide-in-from-top-2">
             <Move size={15} className="animate-pulse shrink-0" />
             <span>Mode Atur Posisi Aktif: Drag pin ke lokasi baru, tersimpan otomatis.</span>
+            <button
+              type="button"
+              disabled={isResettingMyMaps}
+              onClick={handleResetToMyMaps}
+              className="px-2.5 py-1 bg-amber-700 hover:bg-amber-800 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 shadow-sm"
+              title="Reset seluruh koordinat ke posisi asli Google My Maps"
+            >
+              {isResettingMyMaps ? <Loader2 size={12} className="animate-spin" /> : <RotateCcw size={12} />}
+              Reset My Maps
+            </button>
             <button 
               type="button" 
               onClick={() => setIsDragMode(false)}
@@ -1245,6 +1463,40 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
                       </div>
                     )}
                   </div>
+
+                  {/* FOTO LOKASI STAND DARI GOOGLE MY MAPS (JIKA TERSEDIA) */}
+                  {selectedTitik.photos && selectedTitik.photos.length > 0 && (
+                    <div className="bg-sky-50/70 border border-sky-200 rounded-2xl p-3 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] font-black uppercase tracking-wider text-sky-900 flex items-center gap-1.5">
+                          <Camera size={13} className="text-sky-600" /> Foto Lokasi Lapangan ({selectedTitik.photos.length})
+                        </span>
+                        <span className="text-[10px] font-semibold text-sky-600">Klik foto untuk perbesar</span>
+                      </div>
+                      <div className={`grid gap-2 ${selectedTitik.photos.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
+                        {selectedTitik.photos.map((photoUrl, idx) => (
+                          <a
+                            key={idx}
+                            href={photoUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="block rounded-xl overflow-hidden border border-sky-200 bg-white shadow-sm hover:opacity-90 transition-opacity"
+                          >
+                            <img
+                              src={photoUrl.replace('fife=s16383', 'fife=w600')}
+                              alt={`${selectedTitik.nama} - Foto ${idx + 1}`}
+                              loading="lazy"
+                              referrerPolicy="no-referrer"
+                              onError={(e) => {
+                                e.currentTarget.style.display = 'none';
+                              }}
+                              className="w-full h-32 object-cover"
+                            />
+                          </a>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {/* SEKSI 2: DAFTAR SELURUH JADWAL / AGENDA DI TITIK INI (LINTAS TANGGAL / HIGH SEASON) */}
                   <div className="space-y-2.5 pt-1">
