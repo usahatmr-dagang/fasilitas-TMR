@@ -12,6 +12,7 @@ import {
   Bike,
   Car,
   Lock,
+  LogOut,
   RefreshCw,
   UserCheck,
   Camera,
@@ -23,16 +24,30 @@ import {
 const PIN_STORAGE_KEY = 'tmr_gate_officer_pin';
 const OFFICER_STORAGE_KEY = 'tmr_gate_officer_name';
 
+/**
+ * Parsing QR Kartu Tanda Kru Promo:
+ * 1. Format baru (aman, bukan URL web): "TMRKRU|<promoId>|<kruNo>"
+ * 2. Kompatibilitas kartu lama (jika sudah terlanjur dicetak): URL "?p=<promoId>&k=<kruNo>"
+ */
 function parseKruQrPayload(rawText) {
   if (!rawText) return null;
   const text = String(rawText).trim();
+
+  // Format utama: TMRKRU|<promoId>|<kruNo>
+  if (text.toUpperCase().startsWith('TMRKRU|')) {
+    const parts = text.split('|');
+    const p = (parts[1] || '').trim();
+    const k = String(Math.max(1, parseInt(parts[2] || '1', 10) || 1));
+    if (p) return { promoId: p, kruNo: k };
+  }
+
+  // Fallback format lama (URL)
   try {
     const url = new URL(text);
     const p = url.searchParams.get('p');
     const k = url.searchParams.get('k') || '1';
     if (p) return { promoId: p.trim(), kruNo: String(Math.max(1, parseInt(k, 10) || 1)) };
   } catch {
-    // Cek pola manual jika QR bukan URL penuh
     const pMatch = text.match(/[?&]p=([^&#]+)/i);
     if (pMatch) {
       const kMatch = text.match(/[?&]k=(\d+)/i);
@@ -72,20 +87,25 @@ export default function PublicKruVerify() {
   const initialPromoId = (initialParams.get('p') || '').trim();
   const initialKruNo = String(Math.max(1, parseInt(initialParams.get('k') || '1', 10) || 1));
 
-  // Mode: 'scanner' (kamera aktif) atau 'verify' (tampilkan hasil kartu)
+  // Autentikasi PIN Petugas WAJIB sebelum kamera scanner atau data kartu terbuka
+  const [savedPin, setSavedPin] = useState(() => localStorage.getItem(PIN_STORAGE_KEY) || '');
+  const [pinInput, setPinInput] = useState(() => localStorage.getItem(PIN_STORAGE_KEY) || '');
+  const [officerName, setOfficerName] = useState(() => localStorage.getItem(OFFICER_STORAGE_KEY) || '');
+  const [isUnlocked, setIsUnlocked] = useState(false);
+  const [checkingAuth, setCheckingAuth] = useState(Boolean(localStorage.getItem(PIN_STORAGE_KEY)));
+  const [authError, setAuthError] = useState('');
+
+  // Mode setelah unlock: 'scanner' (kamera aktif) atau 'verify' (tampilkan hasil kartu)
   const [mode, setMode] = useState(initialPromoId ? 'verify' : 'scanner');
   const [activePromoId, setActivePromoId] = useState(initialPromoId);
   const [activeKruNo, setActiveKruNo] = useState(initialKruNo);
 
   // State verifikasi kartu
-  const [loading, setLoading] = useState(Boolean(initialPromoId));
+  const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [result, setResult] = useState(null);
 
   // State check-in petugas gerbang
-  const [pin, setPin] = useState(() => localStorage.getItem(PIN_STORAGE_KEY) || '');
-  const [hasSavedPin, setHasSavedPin] = useState(() => Boolean(localStorage.getItem(PIN_STORAGE_KEY)));
-  const [officerName, setOfficerName] = useState(() => localStorage.getItem(OFFICER_STORAGE_KEY) || '');
   const [submitting, setSubmitting] = useState(false);
   const [checkInError, setCheckInError] = useState('');
   const [justCheckedIn, setJustCheckedIn] = useState(false);
@@ -116,33 +136,55 @@ export default function PublicKruVerify() {
     setCameraStarting(false);
   }, []);
 
-  const fetchCardStatus = useCallback(async (pId, kNo) => {
-    if (!pId) {
-      setLoading(false);
-      setErrorMsg('Kode QR tidak lengkap.');
-      return;
-    }
-
-    setLoading(true);
+  const handleLockScanner = useCallback(() => {
+    stopCamera();
+    localStorage.removeItem(PIN_STORAGE_KEY);
+    setSavedPin('');
+    setPinInput('');
+    setIsUnlocked(false);
+    setResult(null);
     setErrorMsg('');
-    setCheckInError('');
-    setJustCheckedIn(false);
-    try {
-      const resp = await fetch(`/api/cek-kru?p=${encodeURIComponent(pId)}&k=${encodeURIComponent(kNo)}`);
-      const json = await resp.json();
-      if (!resp.ok || !json.success) {
-        setErrorMsg(json.message || 'Kartu tidak terdaftar di sistem Taman Margasatwa Ragunan.');
-        setResult(null);
-      } else {
-        setResult(json);
+    setAuthError('');
+  }, [stopCamera]);
+
+  const fetchCardStatus = useCallback(
+    async (pId, kNo, gatePin) => {
+      if (!pId) {
+        setLoading(false);
+        setErrorMsg('Kode QR tidak lengkap.');
+        return;
       }
-    } catch (err) {
-      console.error('Gagal verifikasi kartu kru:', err);
-      setErrorMsg('Gagal terhubung ke server verifikasi TMR. Periksa koneksi internet Anda.');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+
+      const pinToUse = gatePin || savedPin;
+      setLoading(true);
+      setErrorMsg('');
+      setCheckInError('');
+      setJustCheckedIn(false);
+      try {
+        const resp = await fetch(`/api/cek-kru?p=${encodeURIComponent(pId)}&k=${encodeURIComponent(kNo)}`, {
+          headers: { 'x-gate-pin': pinToUse }
+        });
+        const json = await resp.json();
+        if (resp.status === 403) {
+          handleLockScanner();
+          setAuthError(json.message || 'PIN petugas tidak valid atau telah diubah.');
+          return;
+        }
+        if (!resp.ok || !json.success) {
+          setErrorMsg(json.message || 'Kartu tidak terdaftar di sistem Taman Margasatwa Ragunan.');
+          setResult(null);
+        } else {
+          setResult(json);
+        }
+      } catch (err) {
+        console.error('Gagal verifikasi kartu kru:', err);
+        setErrorMsg('Gagal terhubung ke server verifikasi TMR. Periksa koneksi internet Anda.');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [savedPin, handleLockScanner]
+  );
 
   const handleQrDetected = useCallback(
     (rawValue) => {
@@ -157,18 +199,9 @@ export default function PublicKruVerify() {
       setActivePromoId(parsed.promoId);
       setActiveKruNo(parsed.kruNo);
       setMode('verify');
-      try {
-        window.history.replaceState(
-          null,
-          '',
-          `/cek-kru?p=${encodeURIComponent(parsed.promoId)}&k=${encodeURIComponent(parsed.kruNo)}`
-        );
-      } catch {
-        // Abaikan jika browser membatasi history
-      }
-      fetchCardStatus(parsed.promoId, parsed.kruNo);
+      fetchCardStatus(parsed.promoId, parsed.kruNo, savedPin);
     },
-    [stopCamera, fetchCardStatus]
+    [stopCamera, fetchCardStatus, savedPin]
   );
 
   const startCamera = useCallback(async () => {
@@ -180,7 +213,7 @@ export default function PublicKruVerify() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       setCameraStarting(false);
       setCameraError(
-        'Browser tidak mendukung akses kamera langsung. Gunakan tombol "Ambil Foto QR" di bawah atau scan memakai Kamera HP bawaan.'
+        'Browser tidak mendukung akses kamera langsung. Gunakan tombol "Ambil Foto QR" di bawah.'
       );
       return;
     }
@@ -197,7 +230,6 @@ export default function PublicKruVerify() {
           audio: false
         });
       } catch {
-        // Fallback ke kamera default (misal webcam laptop)
         stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
       }
 
@@ -209,7 +241,6 @@ export default function PublicKruVerify() {
       setCameraActive(true);
       setCameraStarting(false);
 
-      // Loop deteksi QR setiap 180ms
       scanTimerRef.current = setInterval(() => {
         const video = videoRef.current;
         const canvas = canvasRef.current;
@@ -240,7 +271,77 @@ export default function PublicKruVerify() {
     }
   }, [stopCamera, handleQrDetected]);
 
-  // Fallback: scan QR dari foto yang diambil kamera HP / galeri
+  // Validasi PIN ke server sebelum membuka scanner atau data kartu
+  const verifyPinAndUnlock = useCallback(
+    async (candidatePin, isAutoCheck = false) => {
+      const cleanPin = String(candidatePin || '').trim();
+      if (!cleanPin) {
+        setCheckingAuth(false);
+        if (!isAutoCheck) setAuthError('Masukkan PIN Petugas Gerbang.');
+        return;
+      }
+
+      setCheckingAuth(true);
+      setAuthError('');
+      try {
+        const resp = await fetch('/api/cek-kru?action=verifyPin', {
+          headers: { 'x-gate-pin': cleanPin }
+        });
+        const json = await resp.json();
+        if (!resp.ok || !json.success) {
+          localStorage.removeItem(PIN_STORAGE_KEY);
+          setSavedPin('');
+          setIsUnlocked(false);
+          if (!isAutoCheck) {
+            setAuthError(json.message || 'PIN petugas gerbang salah.');
+          }
+          return;
+        }
+
+        localStorage.setItem(PIN_STORAGE_KEY, cleanPin);
+        if (officerName.trim()) {
+          localStorage.setItem(OFFICER_STORAGE_KEY, officerName.trim());
+        }
+        setSavedPin(cleanPin);
+        setIsUnlocked(true);
+
+        if (initialPromoId) {
+          setMode('verify');
+          fetchCardStatus(initialPromoId, initialKruNo, cleanPin);
+        } else {
+          setMode('scanner');
+        }
+      } catch {
+        if (!isAutoCheck) {
+          setAuthError('Gagal terhubung ke server verifikasi. Periksa koneksi internet.');
+        }
+      } finally {
+        setCheckingAuth(false);
+      }
+    },
+    [officerName, initialPromoId, initialKruNo, fetchCardStatus]
+  );
+
+  // Cek otomatis jika HP petugas sudah pernah login PIN sebelumnya
+  useEffect(() => {
+    const existingPin = localStorage.getItem(PIN_STORAGE_KEY);
+    if (existingPin) {
+      verifyPinAndUnlock(existingPin, true);
+    }
+    return () => {
+      stopCamera();
+    };
+  }, []);
+
+  // Nyalakan kamera otomatis saat sudah unlock & berada di mode scanner
+  useEffect(() => {
+    if (isUnlocked && mode === 'scanner') {
+      startCamera();
+    } else {
+      stopCamera();
+    }
+  }, [isUnlocked, mode]);
+
   const handlePhotoUploadScan = (e) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -278,18 +379,6 @@ export default function PublicKruVerify() {
     img.src = objectUrl;
   };
 
-  // Initial load: jika ada ?p=..., langsung verifikasi; jika tidak, langsung buka kamera scanner
-  useEffect(() => {
-    if (initialPromoId) {
-      fetchCardStatus(initialPromoId, initialKruNo);
-    } else {
-      startCamera();
-    }
-    return () => {
-      stopCamera();
-    };
-  }, []);
-
   const openNextScan = () => {
     setResult(null);
     setErrorMsg('');
@@ -301,43 +390,37 @@ export default function PublicKruVerify() {
     } catch {
       // ignore
     }
-    setTimeout(() => {
-      startCamera();
-    }, 80);
   };
 
   const handleCheckIn = async (e) => {
     if (e) e.preventDefault();
     setCheckInError('');
-    if (!pin.trim()) {
-      setCheckInError('Masukkan PIN Petugas Gerbang terlebih dahulu.');
-      return;
-    }
-
     setSubmitting(true);
     try {
       const resp = await fetch('/api/cek-kru', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-gate-pin': savedPin
+        },
         body: JSON.stringify({
           promoId: activePromoId,
           kruNo: parseInt(activeKruNo, 10) || 1,
-          pin: pin.trim(),
+          pin: savedPin,
           gateOfficer: officerName.trim() || 'Petugas Gerbang'
         })
       });
       const json = await resp.json();
+      if (resp.status === 403) {
+        handleLockScanner();
+        setAuthError(json.message || 'PIN petugas tidak valid.');
+        return;
+      }
       if (!resp.ok || !json.success) {
-        if (resp.status === 403) {
-          localStorage.removeItem(PIN_STORAGE_KEY);
-          setHasSavedPin(false);
-        }
         setCheckInError(json.message || 'Gagal mencatat masuk hari ini.');
         return;
       }
 
-      localStorage.setItem(PIN_STORAGE_KEY, pin.trim());
-      setHasSavedPin(true);
       if (officerName.trim()) {
         localStorage.setItem(OFFICER_STORAGE_KEY, officerName.trim());
       }
@@ -393,31 +476,117 @@ export default function PublicKruVerify() {
                 Taman Margasatwa Ragunan
               </div>
               <h1 className="text-sm font-black tracking-wide uppercase">
-                {mode === 'scanner' ? 'Scanner QR Kru Promo' : 'Verifikasi Kartu Kru Promo'}
+                {!isUnlocked
+                  ? 'Akses Petugas Gerbang'
+                  : mode === 'scanner'
+                  ? 'Scanner QR Kru Promo'
+                  : 'Verifikasi Kartu Kru Promo'}
               </h1>
             </div>
           </div>
 
-          {mode === 'verify' ? (
-            <button
-              type="button"
-              onClick={() => fetchCardStatus(activePromoId, activeKruNo)}
-              disabled={loading}
-              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 transition-all"
-              title="Muat ulang status"
-            >
-              <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
-            </button>
-          ) : (
-            <span className="px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[10px] font-black uppercase">
-              Gerbang
-            </span>
+          {isUnlocked && (
+            <div className="flex items-center gap-1.5">
+              {mode === 'verify' && (
+                <button
+                  type="button"
+                  onClick={() => fetchCardStatus(activePromoId, activeKruNo, savedPin)}
+                  disabled={loading}
+                  className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 transition-all"
+                  title="Muat ulang status"
+                >
+                  <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleLockScanner}
+                className="px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-rose-700 text-slate-200 hover:text-white text-[10px] font-black uppercase flex items-center gap-1 transition-all"
+                title="Kunci kembali akses scanner"
+              >
+                <LogOut size={13} /> Kunci
+              </button>
+            </div>
           )}
         </div>
 
         {/* Body */}
         <div className="p-5">
-          {mode === 'scanner' ? (
+          {checkingAuth ? (
+            <div className="py-12 flex flex-col items-center justify-center gap-3 text-slate-500">
+              <Loader2 size={36} className="animate-spin text-emerald-600" />
+              <p className="text-xs font-bold uppercase tracking-wider">Memverifikasi sesi petugas...</p>
+            </div>
+          ) : !isUnlocked ? (
+            /* LAYAR KUNCI PIN PETUGAS — WAJIB SEBELUM SCAN ATAU LIHAT DATA */
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                verifyPinAndUnlock(pinInput, false);
+              }}
+              className="space-y-4 py-2"
+            >
+              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 text-center space-y-2">
+                <div className="w-12 h-12 rounded-2xl bg-slate-900 text-emerald-400 flex items-center justify-center mx-auto shadow-sm">
+                  <Lock size={24} />
+                </div>
+                <h2 className="text-base font-black text-slate-900 uppercase">
+                  Khusus Petugas Gerbang TMR
+                </h2>
+                <p className="text-xs font-semibold text-slate-500 leading-relaxed">
+                  Masukkan <b>PIN Petugas</b> untuk membuka kamera pemindai Kartu Tanda Kru Promo. Kartu kru hanya dapat diverifikasi melalui halaman ini.
+                </p>
+              </div>
+
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-extrabold text-slate-700 uppercase mb-1">
+                    PIN Petugas Gerbang
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    value={pinInput}
+                    onChange={(e) => setPinInput(e.target.value)}
+                    placeholder="Masukkan 6 digit PIN"
+                    className="w-full px-4 py-3 rounded-xl border-2 border-slate-300 focus:border-emerald-600 outline-none text-base font-black tracking-widest text-center"
+                    required
+                    autoFocus
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-extrabold text-slate-700 uppercase mb-1">
+                    Nama Petugas / Pintu Gerbang (Opsional)
+                  </label>
+                  <input
+                    type="text"
+                    value={officerName}
+                    onChange={(e) => setOfficerName(e.target.value)}
+                    placeholder="Contoh: Pintu Utara - Budi"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-emerald-600 outline-none text-xs font-bold"
+                  />
+                </div>
+              </div>
+
+              {authError && (
+                <div className="text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5 text-center">
+                  {authError}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                className="w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm shadow-md flex items-center justify-center gap-2 transition-all"
+              >
+                <ShieldCheck size={18} /> Masuk &amp; Buka Scanner Kamera
+              </button>
+
+              <div className="text-center text-[11px] font-semibold text-slate-400 pt-1">
+                Sistem Verifikasi Internal &bull; Taman Margasatwa Ragunan
+              </div>
+            </form>
+          ) : mode === 'scanner' ? (
             <div className="space-y-4">
               <div className="text-center space-y-1">
                 <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-extrabold">
@@ -506,7 +675,7 @@ export default function PublicKruVerify() {
               </div>
 
               <div className="text-center text-[11px] font-semibold text-slate-400 pt-1">
-                Sistem Verifikasi Resmi &bull; Taman Margasatwa Ragunan
+                Petugas Aktif: <b className="text-slate-600">{officerName || 'Petugas Gerbang'}</b> &bull; Taman Margasatwa Ragunan
               </div>
             </div>
           ) : loading ? (
@@ -595,7 +764,7 @@ export default function PublicKruVerify() {
                 </div>
               )}
 
-              {/* Detail Kartu Kru (Public-Safe) */}
+              {/* Detail Kartu Kru */}
               <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-200">
                   <span className="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-xs font-black tracking-wide flex items-center gap-1">
@@ -658,46 +827,9 @@ export default function PublicKruVerify() {
                 )}
               </div>
 
-              {/* Aksi Check-In Petugas Gerbang */}
+              {/* Aksi Check-In 1 Klik (PIN sudah terverifikasi di awal) */}
               {statusType === 'valid_ready' && (
                 <form onSubmit={handleCheckIn} className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-4 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="text-xs font-black text-emerald-950 uppercase flex items-center gap-1.5">
-                      <Lock size={14} className="text-emerald-700" />
-                      Konfirmasi Masuk Petugas Gerbang
-                    </div>
-                    {hasSavedPin && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          localStorage.removeItem(PIN_STORAGE_KEY);
-                          setHasSavedPin(false);
-                          setPin('');
-                        }}
-                        className="text-[10px] font-bold text-slate-500 underline"
-                      >
-                        Ganti PIN
-                      </button>
-                    )}
-                  </div>
-
-                  {!hasSavedPin && (
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                        PIN Petugas Gerbang (1x input, otomatis tersimpan di HP ini)
-                      </label>
-                      <input
-                        type="password"
-                        inputMode="numeric"
-                        value={pin}
-                        onChange={(e) => setPin(e.target.value)}
-                        placeholder="Masukkan 6 digit PIN"
-                        className="w-full px-3.5 py-2.5 rounded-xl border-2 border-emerald-300 bg-white text-sm font-black tracking-widest focus:border-emerald-600 outline-none"
-                        required
-                      />
-                    </div>
-                  )}
-
                   <div>
                     <label className="block text-[11px] font-bold text-slate-700 mb-1">
                       Nama / Pintu Gerbang (Opsional)
@@ -738,7 +870,7 @@ export default function PublicKruVerify() {
               </button>
 
               <div className="text-center text-[11px] font-semibold text-slate-400 pt-1">
-                Sistem Verifikasi Resmi &bull; Taman Margasatwa Ragunan
+                Sistem Verifikasi Internal &bull; Taman Margasatwa Ragunan
               </div>
             </div>
           )}

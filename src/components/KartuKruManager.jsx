@@ -23,7 +23,7 @@ import {
   Check
 } from 'lucide-react';
 import { db } from '../firebase';
-import { doc, updateDoc } from 'firebase/firestore';
+import { collection, doc, getDocs, query, updateDoc, where } from 'firebase/firestore';
 import {
   extractPromoDates,
   formatDatesSummary,
@@ -90,13 +90,21 @@ export default function KartuKruManager({ promoList = [], initialPromoId = null,
   const fetchTodayScans = async () => {
     setLoadingScans(true);
     try {
-      const resp = await fetch(`/api/cek-kru?summaryDate=${encodeURIComponent(todayYMD)}`);
-      if (resp.ok) {
-        const json = await resp.json();
-        if (json?.success && json.byPromo) {
-          setScanSummaryByPromo(json.byPromo);
-        }
-      }
+      const snap = await getDocs(
+        query(collection(db, 'kruScanLogs'), where('date', '==', todayYMD))
+      );
+      const byPromo = {};
+      snap.forEach((d) => {
+        const data = d.data() || {};
+        if (!data.promoId) return;
+        if (!byPromo[data.promoId]) byPromo[data.promoId] = [];
+        byPromo[data.promoId].push({
+          kruNo: data.kruNo,
+          scannedTimeWIB: data.scannedTimeWIB || '',
+          gateOfficer: data.gateOfficer || ''
+        });
+      });
+      setScanSummaryByPromo(byPromo);
     } catch (err) {
       console.error('Gagal memuat log scan kru hari ini:', err);
     } finally {
@@ -454,7 +462,7 @@ export default function KartuKruManager({ promoList = [], initialPromoId = null,
           <span>🚗 Mobil: <b>{formatRupiah(TARIF_MOBIL_PER_HARI)}</b>/unit/hari</span>
         </div>
         <span className="text-[11px] font-semibold text-emerald-700">
-          Tips Hemat Kertas: Centang <b>&ldquo;Gabung F4&rdquo;</b> di beberapa brand agar penuh 8 kartu / lembar F4.
+          Keamanan QR: QR kartu berupa <b>kode internal (bukan link web)</b> &mdash; hanya bisa di-scan lewat <b>Scanner Kamera Gerbang</b> dengan PIN Petugas.
         </span>
       </div>
 

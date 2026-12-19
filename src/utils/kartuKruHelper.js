@@ -160,10 +160,11 @@ export const openKartuKruPrintWindow = async (promosWithConfig = [], options = {
     const statusBayar = item.statusBayar || promo.kruTicket?.statusBayar || 'Lunas';
 
     for (let k = 1; k <= totalKru; k++) {
-      const verifyUrl = `${origin}/cek-kru?p=${encodeURIComponent(promo.id)}&k=${k}`;
+      // Gunakan token internal (BUKAN URL web) agar jika di-scan Google Camera/HP pengunjung tidak membuka web fasilitas
+      const qrToken = `TMRKRU|${promo.id}|${k}`;
       let qrSvg = '';
       try {
-        qrSvg = await QRCode.toString(verifyUrl, {
+        qrSvg = await QRCode.toString(qrToken, {
           type: 'svg',
           margin: 0,
           errorCorrectionLevel: 'M',

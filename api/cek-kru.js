@@ -177,7 +177,7 @@ function buildStandLabel(promo) {
 
 async function getActiveGatePin() {
   try {
-    const pinSnap = await getDoc(firestoreDoc(db, 'masterTarif', 'kruGateConfig'));
+    const pinSnap = await getDoc(firestoreDoc(db, 'appConfig', 'kruGateConfig'));
     if (pinSnap.exists() && pinSnap.data()?.pin) {
       return String(pinSnap.data().pin).trim();
     }
@@ -191,7 +191,7 @@ export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Credentials', true);
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-gate-pin');
   res.setHeader('Cache-Control', 'no-store');
 
   if (req.method === 'OPTIONS') {
@@ -201,9 +201,30 @@ export default async function handler(req, res) {
   try {
     await ensureApiAuth();
     const nowWIB = getJakartaNow();
+    const activePin = await getActiveGatePin();
+
+    const headerPin = String(req.headers['x-gate-pin'] || '').trim();
+
+    // Mode Validasi PIN Petugas sebelum membuka kamera scanner (GET /api/cek-kru?action=verifyPin)
+    if (req.method === 'GET' && req.query?.action === 'verifyPin') {
+      if (!headerPin || headerPin !== activePin) {
+        return res.status(403).json({
+          success: false,
+          message: 'PIN petugas gerbang salah.'
+        });
+      }
+      return res.status(200).json({
+        success: true,
+        todayYMD: nowWIB.ymd,
+        currentTimeWIB: nowWIB.timeWIB
+      });
+    }
 
     // Mode Ringkasan Scan Harian untuk Admin (GET /api/cek-kru?summaryDate=YYYY-MM-DD)
     if (req.method === 'GET' && req.query?.summaryDate) {
+      if (!headerPin || headerPin !== activePin) {
+        return res.status(403).json({ success: false, message: 'Akses ditolak. PIN petugas diperlukan.' });
+      }
       const targetDate = normalizeYMD(req.query.summaryDate) || nowWIB.ymd;
       const snap = await getDocs(
         query(collection(db, 'kruScanLogs'), where('date', '==', targetDate))
@@ -226,8 +247,15 @@ export default async function handler(req, res) {
       });
     }
 
-    // Mode Verifikasi Kartu QR (GET /api/cek-kru?p=<promoId>&k=<kruNo>)
+    // Mode Verifikasi Kartu QR (GET /api/cek-kru?p=<promoId>&k=<kruNo>) — WAJIB PIN Petugas
     if (req.method === 'GET') {
+      if (!headerPin || headerPin !== activePin) {
+        return res.status(403).json({
+          success: false,
+          authRequired: true,
+          message: 'Akses khusus petugas gerbang. Silakan masukkan PIN petugas terlebih dahulu.'
+        });
+      }
       const promoId = String(req.query?.p || '').trim();
       const kruNo = Math.max(1, parseInt(req.query?.k, 10) || 1);
       if (!promoId) {
@@ -291,14 +319,13 @@ export default async function handler(req, res) {
       const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
       const promoId = String(body.promoId || '').trim();
       const kruNo = Math.max(1, parseInt(body.kruNo, 10) || 1);
-      const pin = String(body.pin || '').trim();
+      const pin = String(body.pin || headerPin || '').trim();
       const gateOfficer = String(body.gateOfficer || 'Petugas Gerbang').trim().slice(0, 60);
 
       if (!promoId) {
         return res.status(400).json({ success: false, message: 'ID kartu tidak valid.' });
       }
 
-      const activePin = await getActiveGatePin();
       if (pin !== activePin) {
         return res.status(403).json({ success: false, message: 'PIN petugas gerbang salah.' });
       }
