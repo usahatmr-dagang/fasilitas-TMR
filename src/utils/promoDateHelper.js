@@ -6,6 +6,11 @@ export const monthNames = [
   "Juli", "Agustus", "September", "Oktober", "November", "Desember"
 ];
 
+export const shortMonthNamesUpper = [
+  "JAN", "FEB", "MAR", "APR", "MEI", "JUN",
+  "JUL", "AGU", "SEP", "OKT", "NOV", "DES"
+];
+
 export const monthMap = {
   januari: 1, jan: 1,
   februari: 2, feb: 2,
@@ -276,8 +281,8 @@ export const getPromoBannerCountOnDate = (promo, dateYMD) => {
   return promo.hasBanner ? 1 : 0;
 };
 
-// Helper: Ringkasan teks rentang tanggal berderet rapi
-// Contoh: "24-27, 31 Desember 2026, 1-3, 9-10 Januari 2026"
+// Helper: Ringkasan teks rentang tanggal berderet rapi (bulan 3 huruf agar ringkas di peta)
+// Contoh: "24-27, 31 DES 2026, 1-3, 9-10 JAN 2027"
 export const formatDatesSummary = (dateStrings) => {
   if (!dateStrings || dateStrings.length === 0) return '-';
   const sorted = [...new Set(dateStrings.map(normalizeDateToYMD).filter(Boolean))].sort();
@@ -292,7 +297,7 @@ export const formatDatesSummary = (dateStrings) => {
       if (mIdx >= 0 && mIdx < 12 && !isNaN(dayNum)) {
         const key = `${y}-${m}`;
         if (!byMonthYear.has(key)) {
-          byMonthYear.set(key, { label: `${monthNames[mIdx]} ${y}`, days: [] });
+          byMonthYear.set(key, { label: `${shortMonthNamesUpper[mIdx]} ${y}`, days: [] });
         }
         byMonthYear.get(key).days.push(dayNum);
       }
