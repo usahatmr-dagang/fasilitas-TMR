@@ -30,7 +30,9 @@ import {
   Unlink,
   ListChecks,
   Search,
-  Split
+  Split,
+  Sparkles,
+  Copy
 } from 'lucide-react';
 import { db } from '../firebase';
 import { collection, doc, onSnapshot, setDoc, getDoc, addDoc, updateDoc, writeBatch } from 'firebase/firestore';
@@ -212,10 +214,12 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
   // State Foto Lokasi per Titik (On-Demand dari koleksi titikPromoPhotos agar peta tetap ringan)
   const [customPhotos, setCustomPhotos] = useState([]);
   const [removedDefaultPhotos, setRemovedDefaultPhotos] = useState([]);
+  const [aiTentPhoto, setAiTentPhoto] = useState(null);
   const [isLoadingPhotos, setIsLoadingPhotos] = useState(false);
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
   const [lightboxPhoto, setLightboxPhoto] = useState(null);
   const photoInputRef = useRef(null);
+  const aiPhotoInputRef = useRef(null);
 
   const mapContainerRef = useRef(null);
   const mapInstanceRef = useRef(null);
@@ -1135,6 +1139,7 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
       if (!selectedTitik?.id) {
         setCustomPhotos([]);
         setRemovedDefaultPhotos([]);
+        setAiTentPhoto(null);
         return;
       }
       setIsLoadingPhotos(true);
@@ -1145,9 +1150,11 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
             const data = snap.data();
             setCustomPhotos(Array.isArray(data.customPhotos) ? data.customPhotos : []);
             setRemovedDefaultPhotos(Array.isArray(data.removedDefaultPhotos) ? data.removedDefaultPhotos : []);
+            setAiTentPhoto(data.aiTentPhoto || null);
           } else {
             setCustomPhotos([]);
             setRemovedDefaultPhotos([]);
+            setAiTentPhoto(null);
           }
         }
       } catch (err) {
@@ -1155,6 +1162,7 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
         if (!cancelled) {
           setCustomPhotos([]);
           setRemovedDefaultPhotos([]);
+          setAiTentPhoto(null);
         }
       } finally {
         if (!cancelled) setIsLoadingPhotos(false);
@@ -1354,6 +1362,48 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
       showToast('Gagal menghapus foto lokasi.', 'error');
     } finally {
       setIsUploadingPhoto(false);
+    }
+  };
+
+  // Upload Foto Simulasi Tenda AI khusus untuk tampilan AR Stand ini
+  const handleUploadAiTentPhoto = async (e) => {
+    const file = e.target.files?.[0];
+    if (!selectedTitik || !file) return;
+    if (!file.type.startsWith('image/')) {
+      showToast('Hanya file gambar (JPG/PNG/WEBP) yang diperbolehkan.', 'error');
+      return;
+    }
+    setIsUploadingPhoto(true);
+    try {
+      const dataUrl = await compressStandPhoto(file);
+      await setDoc(
+        doc(db, 'titikPromoPhotos', selectedTitik.id),
+        {
+          aiTentPhoto: dataUrl,
+          updatedAt: new Date().toISOString()
+        },
+        { merge: true }
+      );
+      setAiTentPhoto(dataUrl);
+      showToast(`Foto Simulasi Tenda AI untuk ${selectedTitik.nama} berhasil disimpan!`);
+    } catch (err) {
+      console.error('Gagal menyimpan foto simulasi tenda AI:', err);
+      showToast('Gagal menyimpan foto simulasi tenda AI.', 'error');
+    } finally {
+      setIsUploadingPhoto(false);
+      if (e.target) e.target.value = '';
+    }
+  };
+
+  // Salin Link AR publik untuk dikirim ke penyewa via WhatsApp
+  const handleCopyArLink = (titikObj) => {
+    if (!titikObj) return;
+    const arUrl = `${window.location.origin}/ar-promo?stand=${encodeURIComponent(titikObj.id)}&date=${encodeURIComponent(selectedDate)}`;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(arUrl);
+      showToast(`Link AR ${titikObj.nama} disalin! Siap kirim ke WA penyewa.`);
+    } else {
+      window.prompt('Salin Link AR berikut untuk dikirim ke penyewa:', arUrl);
     }
   };
 
@@ -1776,6 +1826,17 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
           >
             🎯 Pusat Peta
           </button>
+
+          {/* Tombol Uji Coba WebAR Lokasi Stand */}
+          <a
+            href={`/ar-promo?stand=${encodeURIComponent(selectedTitik?.id || 'TP-001')}&date=${encodeURIComponent(selectedDate)}`}
+            target="_blank"
+            rel="noreferrer"
+            className="px-2.5 py-1.5 rounded-xl text-xs font-black text-white bg-gradient-to-r from-violet-600 to-cyan-600 hover:from-violet-700 hover:to-cyan-700 border border-violet-400 transition-all shadow-sm flex items-center gap-1"
+            title="Buka tampilan WebAR Kamera (bisa dicoba dengan Mode Simulasi dari luar Ragunan)"
+          >
+            <Sparkles size={13} /> Uji AR
+          </a>
 
           {/* Link Buka Google My Maps Asli */}
           <a
@@ -2431,6 +2492,85 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
                         </button>
                       </div>
                     )}
+                  </div>
+
+                  {/* PANEL WEBAR LOKASI & FOTO SIMULASI TENDA AI */}
+                  <div className="bg-violet-50/80 border border-violet-200 rounded-2xl p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-violet-900 flex items-center gap-1.5">
+                        <Sparkles size={13} className="text-violet-600" /> WebAR &amp; Simulasi Tenda AI
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleCopyArLink(selectedTitik)}
+                          className="px-2 py-1 bg-white hover:bg-violet-100 text-violet-800 border border-violet-300 rounded-lg text-[10px] font-bold flex items-center gap-1 shadow-xs transition-all"
+                          title="Salin link WebAR titik ini untuk dikirim ke WhatsApp penyewa"
+                        >
+                          <Copy size={10} /> Salin Link AR
+                        </button>
+                        <a
+                          href={`/ar-promo?stand=${encodeURIComponent(selectedTitik.id)}&date=${encodeURIComponent(selectedDate)}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="px-2 py-1 bg-violet-600 hover:bg-violet-700 text-white rounded-lg text-[10px] font-bold flex items-center gap-1 shadow-xs transition-all"
+                          title="Buka preview kamera AR untuk titik stand ini"
+                        >
+                          <ExternalLink size={10} /> Buka AR
+                        </a>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <input
+                        ref={aiPhotoInputRef}
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        onChange={handleUploadAiTentPhoto}
+                        className="hidden"
+                      />
+                      {aiTentPhoto || selectedTitik.id === 'TP-001' || selectedTitik.id === 'TP-002' ? (
+                        <div className="flex items-center gap-2 w-full">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setLightboxPhoto({
+                                src: aiTentPhoto || '/stand-photos-ai/stand-01-ai.jpg',
+                                label: `${selectedTitik.nama} — Simulasi Tenda AI`
+                              })
+                            }
+                            className="w-16 h-12 rounded-lg overflow-hidden border border-violet-300 shrink-0 bg-white"
+                            title="Klik untuk lihat Foto Simulasi Tenda AI"
+                          >
+                            <img
+                              src={aiTentPhoto || '/stand-photos-ai/stand-01-ai.jpg'}
+                              alt="Simulasi Tenda AI"
+                              className="w-full h-full object-cover"
+                            />
+                          </button>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-[11px] font-bold text-violet-950 truncate">Foto Simulasi Tenda AI siap di AR</p>
+                            <button
+                              type="button"
+                              disabled={isUploadingPhoto}
+                              onClick={() => aiPhotoInputRef.current?.click()}
+                              className="text-[10px] font-black text-violet-700 hover:underline mt-0.5"
+                            >
+                              Ganti Foto Tenda AI
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isUploadingPhoto}
+                          onClick={() => aiPhotoInputRef.current?.click()}
+                          className="w-full py-2 px-3 bg-white hover:bg-violet-100/70 border border-dashed border-violet-300 rounded-xl text-[11px] font-bold text-violet-800 flex items-center justify-center gap-1.5 transition-all"
+                        >
+                          <Upload size={12} /> Upload Foto Simulasi Tenda AI (untuk Overlay AR)
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {/* FOTO LOKASI STAND (BAWAAN MY MAPS + UPLOAD ADMIN) */}

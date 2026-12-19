@@ -5,9 +5,11 @@ import './index.css'
 const App = lazy(() => import('./App.jsx'));
 const PublicUpload = lazy(() => import('./PublicUpload.jsx'));
 const PublicAvailability = lazy(() => import('./PublicAvailability.jsx'));
+const PublicPromoAR = lazy(() => import('./PublicPromoAR.jsx'));
 
 const isUploadRoute = window.location.pathname.startsWith('/upload');
 const isAvailabilityRoute = window.location.pathname.startsWith('/ketersediaan');
+const isPromoARRoute = window.location.pathname.startsWith('/ar-promo');
 
 const LoadingFallback = () => (
   <div className="h-screen w-full flex flex-col items-center justify-center bg-[#F4F7F4] text-emerald-900 gap-3">
@@ -19,7 +21,15 @@ const LoadingFallback = () => (
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     <Suspense fallback={<LoadingFallback />}>
-      {isUploadRoute ? <PublicUpload /> : isAvailabilityRoute ? <PublicAvailability /> : <App />}
+      {isUploadRoute ? (
+        <PublicUpload />
+      ) : isAvailabilityRoute ? (
+        <PublicAvailability />
+      ) : isPromoARRoute ? (
+        <PublicPromoAR />
+      ) : (
+        <App />
+      )}
     </Suspense>
   </StrictMode>,
 )
