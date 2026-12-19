@@ -226,7 +226,7 @@ export const openKartuKruPrintWindow = async (promosWithConfig = [], options = {
                     <img src="${logoUrl}" alt="Logo TMR" class="logo-img ${logoBwContrast ? 'logo-bw-sharp' : ''}" />
                   </div>
                   <div class="hdr-text">
-                    <div class="hdr-sub">UPT Taman Margasatwa Ragunan</div>
+                    <div class="hdr-sub">Taman Margasatwa Ragunan</div>
                     <div class="hdr-title">KARTU TANDA KRU PROMO</div>
                   </div>
                 </div>
@@ -791,7 +791,7 @@ export const openKuitansiTiketKruWindow = ({
       <div class="hdr-left">
         <img src="${origin}/logo-ragunan.png" alt="Logo TMR" />
         <div>
-          <div class="sub">UNIT PENGELOLA TAMAN MARGASATWA RAGUNAN</div>
+          <div class="sub">TAMAN MARGASATWA RAGUNAN</div>
           <div class="title">KUITANSI TIKET KRU &amp; KENDARAAN PROMO</div>
         </div>
       </div>

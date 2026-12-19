@@ -149,7 +149,7 @@ export default function PublicKruVerify() {
             </div>
             <div>
               <div className="text-[10px] font-bold uppercase tracking-widest text-emerald-300">
-                UPT Taman Margasatwa Ragunan
+                Taman Margasatwa Ragunan
               </div>
               <h1 className="text-sm font-black tracking-wide uppercase">
                 Verifikasi Kartu Kru Promo
@@ -380,7 +380,7 @@ export default function PublicKruVerify() {
               )}
 
               <div className="text-center text-[11px] font-semibold text-slate-400 pt-1">
-                Sistem Verifikasi Resmi &bull; UPT Taman Margasatwa Ragunan
+                Sistem Verifikasi Resmi &bull; Taman Margasatwa Ragunan
               </div>
             </div>
           )}
