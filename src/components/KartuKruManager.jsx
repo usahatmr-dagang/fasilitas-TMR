@@ -532,9 +532,26 @@ export default function KartuKruManager({ promoList = [], initialPromoId = null,
                     </div>
 
                     <h3 className="text-base sm:text-lg font-black text-slate-900 leading-snug">
-                      {formatPromoDisplayName(promo)}
+                      {formatPromoDisplayName(promo.namaPerusahaan, promo.namaProduk)}
                     </h3>
-                    <p className="text-xs font-bold text-slate-500 mt-0.5">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs font-bold text-slate-600 mt-1">
+                      <span>
+                        Produk: <b className="text-slate-900">{promo.namaProduk || '-'}</b>
+                      </span>
+                      <span className="text-slate-300">&bull;</span>
+                      <span>
+                        PT / CV: <b className="text-slate-900">{promo.namaPerusahaan || '-'}</b>
+                      </span>
+                      {promo.namaPenandaTangan && (
+                        <>
+                          <span className="text-slate-300">&bull;</span>
+                          <span>
+                            PIC: <b className="text-slate-800">{promo.namaPenandaTangan}</b>
+                          </span>
+                        </>
+                      )}
+                    </div>
+                    <p className="text-xs font-bold text-slate-500 mt-1">
                       Jadwal: <span className="text-slate-800">{dateSummary}</span> ({dates.length || draft.jumlahHari} hari)
                     </p>
                   </div>
