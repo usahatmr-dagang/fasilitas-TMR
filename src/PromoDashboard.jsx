@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, CheckCircle2, Download, Search, X, Loader2, Info, Settings, Save, ArrowLeft, Trash2, Edit, Lock, MapPin, Phone, Layers, FileSpreadsheet } from 'lucide-react';
+import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, CheckCircle2, Download, Search, X, Loader2, Info, Settings, Save, ArrowLeft, Trash2, Edit, Lock, MapPin, Phone, Layers, FileSpreadsheet, BadgeCheck } from 'lucide-react';
 import { db, auth } from './firebase';
 import { collection, onSnapshot, doc, updateDoc, setDoc, getDoc, deleteDoc } from 'firebase/firestore';
 import { signInWithEmailAndPassword } from 'firebase/auth';
@@ -12,6 +12,7 @@ import { openKwitansiPrintWindow } from './utils/kwitansiHelper';
 import PromoMapView from './components/PromoMapView';
 import TitikPromoManager from './components/TitikPromoManager';
 import LaporanRekapView from './components/LaporanRekapView';
+import KartuKruManager from './components/KartuKruManager';
 import { isPromoOnDate, extractPromoDates } from './utils/promoDateHelper';
 
 // Konversi angka ke teks (Terbilang)
@@ -62,6 +63,7 @@ export default function PromoDashboard({ onNavigate }) {
   const [showMapModal, setShowMapModal] = useState(false);
   const [mapTargetDate, setMapTargetDate] = useState(null);
   const [mapTargetTitik, setMapTargetTitik] = useState(null);
+  const [kruTargetPromoId, setKruTargetPromoId] = useState(null);
 
   // Settings State
   const [showSettings, setShowSettings] = useState(false);
@@ -720,6 +722,19 @@ export default function PromoDashboard({ onNavigate }) {
                   <MapPin size={16} className="text-emerald-700" /> Lihat Posisi Titik di Peta
                 </button>
 
+                {/* Tombol Kartu Tanda Kru Promo & Kuitansi Tiket */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setKruTargetPromoId(p.id);
+                    setViewMode('kartuKru');
+                  }}
+                  className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold flex items-center justify-center gap-2 text-sm transition-all shadow-sm"
+                >
+                  <BadgeCheck size={16} className="text-emerald-400" />
+                  Kartu Kru &amp; Tiket ({p?.kruTicket?.jumlahKru ? `${p.kruTicket.jumlahKru} Kru` : 'Atur'})
+                </button>
+
                 {p?.status !== 'Terverifikasi' && (
                   <button onClick={() => handleVerifikasi(p.id)} className="w-full py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold flex items-center justify-center gap-2 text-sm">
                     <CheckCircle2 size={16} /> Verifikasi
@@ -1029,7 +1044,26 @@ export default function PromoDashboard({ onNavigate }) {
         <div className="flex flex-wrap items-center gap-2.5">
           <button 
             type="button"
-            onClick={() => setViewMode(viewMode === 'laporan' ? 'calendar' : 'laporan')}
+            onClick={() => {
+              if (viewMode === 'kartuKru') {
+                setKruTargetPromoId(null);
+                setViewMode('promo');
+              } else {
+                setKruTargetPromoId(null);
+                setViewMode('kartuKru');
+              }
+            }}
+            className={`flex items-center gap-2 px-4 py-2 rounded-xl font-bold transition-all border ${
+              viewMode === 'kartuKru' 
+                ? 'bg-slate-900 text-white border-slate-950 shadow-md' 
+                : 'bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-300'
+            }`}
+          >
+            <BadgeCheck size={18} /> {viewMode === 'kartuKru' ? 'Kembali ke Kalender' : 'Kartu Kru Promo'}
+          </button>
+          <button 
+            type="button"
+            onClick={() => setViewMode(viewMode === 'laporan' ? 'promo' : 'laporan')}
             className={`flex items-center gap-2 px-4 py-2 rounded-xl font-bold transition-all border ${
               viewMode === 'laporan' 
                 ? 'bg-amber-500 text-emerald-950 border-amber-600 shadow-md' 
@@ -1075,6 +1109,17 @@ export default function PromoDashboard({ onNavigate }) {
         {isLoading ? (
           <div className="flex items-center justify-center h-full">
             <Loader2 className="animate-spin text-emerald-500" size={40} />
+          </div>
+        ) : viewMode === 'kartuKru' ? (
+          <div className="max-w-7xl mx-auto w-full pb-12">
+            <KartuKruManager
+              promoList={promoList}
+              initialPromoId={kruTargetPromoId}
+              onBack={() => {
+                setKruTargetPromoId(null);
+                setViewMode('promo');
+              }}
+            />
           </div>
         ) : viewMode === 'laporan' ? (
           <div className="max-w-7xl mx-auto w-full pb-12">
