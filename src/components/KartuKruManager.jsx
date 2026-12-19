@@ -17,7 +17,10 @@ import {
   ExternalLink,
   Loader2,
   ShieldCheck,
-  Info
+  Info,
+  Camera,
+  Copy,
+  Check
 } from 'lucide-react';
 import { db } from '../firebase';
 import { doc, updateDoc } from 'firebase/firestore';
@@ -71,6 +74,18 @@ export default function KartuKruManager({ promoList = [], initialPromoId = null,
   // Ringkasan scan hari ini dari /api/cek-kru
   const [scanSummaryByPromo, setScanSummaryByPromo] = useState({});
   const [loadingScans, setLoadingScans] = useState(false);
+  const [copiedScanLink, setCopiedScanLink] = useState(false);
+
+  const handleCopyScanLink = async () => {
+    const url = `${window.location.origin}/scan-kru`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedScanLink(true);
+      setTimeout(() => setCopiedScanLink(false), 2500);
+    } catch {
+      window.prompt('Salin link Scanner Gerbang di bawah ini:', url);
+    }
+  };
 
   const fetchTodayScans = async () => {
     setLoadingScans(true);
@@ -323,8 +338,27 @@ export default function KartuKruManager({ promoList = [], initialPromoId = null,
         <div className="flex flex-wrap items-center gap-2">
           <div className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-600 flex items-center gap-2">
             <ShieldCheck size={15} className="text-emerald-600" />
-            PIN Scan Gerbang: <span className="font-mono font-black text-slate-900 bg-white px-1.5 py-0.5 rounded border border-slate-200">123456</span>
+            PIN Gerbang: <span className="font-mono font-black text-slate-900 bg-white px-1.5 py-0.5 rounded border border-slate-200">123456</span>
           </div>
+          <a
+            href="/scan-kru"
+            target="_blank"
+            rel="noreferrer"
+            className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-black flex items-center gap-1.5 shadow-sm transition-all"
+            title="Buka halaman kamera pemindai QR khusus petugas gerbang"
+          >
+            <Camera size={14} className="text-emerald-400" />
+            Scanner Kamera Gerbang
+          </a>
+          <button
+            type="button"
+            onClick={handleCopyScanLink}
+            className="px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-bold flex items-center gap-1.5 transition-all"
+            title="Salin link /scan-kru untuk dikirim ke HP petugas gerbang"
+          >
+            {copiedScanLink ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
+            {copiedScanLink ? 'Link Tersalin!' : 'Salin Link Scan'}
+          </button>
           <button
             type="button"
             onClick={fetchTodayScans}
@@ -332,7 +366,7 @@ export default function KartuKruManager({ promoList = [], initialPromoId = null,
             className="px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold flex items-center gap-1.5 transition-all"
           >
             <RefreshCw size={14} className={loadingScans ? 'animate-spin' : ''} />
-            Refresh Scan Hari Ini
+            Refresh Scan
           </button>
         </div>
       </div>

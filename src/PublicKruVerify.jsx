@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import jsQR from 'jsqr';
 import {
   CheckCircle2,
   AlertTriangle,
@@ -12,18 +13,76 @@ import {
   Car,
   Lock,
   RefreshCw,
-  UserCheck
+  UserCheck,
+  Camera,
+  QrCode,
+  ImagePlus,
+  StopCircle
 } from 'lucide-react';
 
 const PIN_STORAGE_KEY = 'tmr_gate_officer_pin';
 const OFFICER_STORAGE_KEY = 'tmr_gate_officer_name';
 
+function parseKruQrPayload(rawText) {
+  if (!rawText) return null;
+  const text = String(rawText).trim();
+  try {
+    const url = new URL(text);
+    const p = url.searchParams.get('p');
+    const k = url.searchParams.get('k') || '1';
+    if (p) return { promoId: p.trim(), kruNo: String(Math.max(1, parseInt(k, 10) || 1)) };
+  } catch {
+    // Cek pola manual jika QR bukan URL penuh
+    const pMatch = text.match(/[?&]p=([^&#]+)/i);
+    if (pMatch) {
+      const kMatch = text.match(/[?&]k=(\d+)/i);
+      return {
+        promoId: decodeURIComponent(pMatch[1]).trim(),
+        kruNo: kMatch ? kMatch[1] : '1'
+      };
+    }
+  }
+  return null;
+}
+
+function playBeep() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = 1040;
+    gain.gain.value = 0.08;
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    setTimeout(() => {
+      osc.stop();
+      ctx.close();
+    }, 110);
+  } catch {
+    // Abaikan jika browser memblokir audio otomatis
+  }
+}
+
 export default function PublicKruVerify() {
-  const [loading, setLoading] = useState(true);
+  const initialParams = new URLSearchParams(window.location.search);
+  const initialPromoId = (initialParams.get('p') || '').trim();
+  const initialKruNo = String(Math.max(1, parseInt(initialParams.get('k') || '1', 10) || 1));
+
+  // Mode: 'scanner' (kamera aktif) atau 'verify' (tampilkan hasil kartu)
+  const [mode, setMode] = useState(initialPromoId ? 'verify' : 'scanner');
+  const [activePromoId, setActivePromoId] = useState(initialPromoId);
+  const [activeKruNo, setActiveKruNo] = useState(initialKruNo);
+
+  // State verifikasi kartu
+  const [loading, setLoading] = useState(Boolean(initialPromoId));
   const [errorMsg, setErrorMsg] = useState('');
   const [result, setResult] = useState(null);
 
-  // Check-in petugas gerbang
+  // State check-in petugas gerbang
   const [pin, setPin] = useState(() => localStorage.getItem(PIN_STORAGE_KEY) || '');
   const [hasSavedPin, setHasSavedPin] = useState(() => Boolean(localStorage.getItem(PIN_STORAGE_KEY)));
   const [officerName, setOfficerName] = useState(() => localStorage.getItem(OFFICER_STORAGE_KEY) || '');
@@ -31,21 +90,45 @@ export default function PublicKruVerify() {
   const [checkInError, setCheckInError] = useState('');
   const [justCheckedIn, setJustCheckedIn] = useState(false);
 
-  const params = new URLSearchParams(window.location.search);
-  const promoId = params.get('p') || '';
-  const kruNo = params.get('k') || '1';
+  // State kamera QR scanner
+  const videoRef = useRef(null);
+  const canvasRef = useRef(null);
+  const streamRef = useRef(null);
+  const scanTimerRef = useRef(null);
+  const [cameraActive, setCameraActive] = useState(false);
+  const [cameraStarting, setCameraStarting] = useState(false);
+  const [cameraError, setCameraError] = useState('');
+  const [scanFeedback, setScanFeedback] = useState('');
 
-  const fetchCardStatus = async () => {
-    if (!promoId) {
+  const stopCamera = useCallback(() => {
+    if (scanTimerRef.current) {
+      clearInterval(scanTimerRef.current);
+      scanTimerRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setCameraActive(false);
+    setCameraStarting(false);
+  }, []);
+
+  const fetchCardStatus = useCallback(async (pId, kNo) => {
+    if (!pId) {
       setLoading(false);
-      setErrorMsg('Kode QR tidak lengkap. Pastikan memindai QR langsung dari Kartu Tanda Kru Promo TMR.');
+      setErrorMsg('Kode QR tidak lengkap.');
       return;
     }
 
     setLoading(true);
     setErrorMsg('');
+    setCheckInError('');
+    setJustCheckedIn(false);
     try {
-      const resp = await fetch(`/api/cek-kru?p=${encodeURIComponent(promoId)}&k=${encodeURIComponent(kruNo)}`);
+      const resp = await fetch(`/api/cek-kru?p=${encodeURIComponent(pId)}&k=${encodeURIComponent(kNo)}`);
       const json = await resp.json();
       if (!resp.ok || !json.success) {
         setErrorMsg(json.message || 'Kartu tidak terdaftar di sistem Taman Margasatwa Ragunan.');
@@ -59,11 +142,169 @@ export default function PublicKruVerify() {
     } finally {
       setLoading(false);
     }
+  }, []);
+
+  const handleQrDetected = useCallback(
+    (rawValue) => {
+      const parsed = parseKruQrPayload(rawValue);
+      if (!parsed) {
+        setScanFeedback('QR terbaca, tetapi bukan Kartu Tanda Kru Promo TMR yang valid.');
+        return;
+      }
+      playBeep();
+      stopCamera();
+      setScanFeedback('');
+      setActivePromoId(parsed.promoId);
+      setActiveKruNo(parsed.kruNo);
+      setMode('verify');
+      try {
+        window.history.replaceState(
+          null,
+          '',
+          `/cek-kru?p=${encodeURIComponent(parsed.promoId)}&k=${encodeURIComponent(parsed.kruNo)}`
+        );
+      } catch {
+        // Abaikan jika browser membatasi history
+      }
+      fetchCardStatus(parsed.promoId, parsed.kruNo);
+    },
+    [stopCamera, fetchCardStatus]
+  );
+
+  const startCamera = useCallback(async () => {
+    stopCamera();
+    setCameraError('');
+    setScanFeedback('');
+    setCameraStarting(true);
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setCameraStarting(false);
+      setCameraError(
+        'Browser tidak mendukung akses kamera langsung. Gunakan tombol "Ambil Foto QR" di bawah atau scan memakai Kamera HP bawaan.'
+      );
+      return;
+    }
+
+    try {
+      let stream = null;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 720 },
+            height: { ideal: 720 }
+          },
+          audio: false
+        });
+      } catch {
+        // Fallback ke kamera default (misal webcam laptop)
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      }
+
+      streamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play();
+      }
+      setCameraActive(true);
+      setCameraStarting(false);
+
+      // Loop deteksi QR setiap 180ms
+      scanTimerRef.current = setInterval(() => {
+        const video = videoRef.current;
+        const canvas = canvasRef.current;
+        if (!video || !canvas || video.readyState < 2 || !video.videoWidth) return;
+
+        const targetW = Math.min(video.videoWidth, 640);
+        const scale = targetW / video.videoWidth;
+        const targetH = Math.round(video.videoHeight * scale);
+        canvas.width = targetW;
+        canvas.height = targetH;
+
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(video, 0, 0, targetW, targetH);
+        const imgData = ctx.getImageData(0, 0, targetW, targetH);
+        const code = jsQR(imgData.data, imgData.width, imgData.height, {
+          inversionAttempts: 'dontInvert'
+        });
+        if (code && code.data) {
+          handleQrDetected(code.data);
+        }
+      }, 180);
+    } catch (err) {
+      console.error('Kamera error:', err);
+      setCameraStarting(false);
+      setCameraError(
+        'Izin kamera belum diberikan atau kamera sedang dipakai aplikasi lain. Izinkan akses kamera di browser, atau klik "Ambil Foto QR".'
+      );
+    }
+  }, [stopCamera, handleQrDetected]);
+
+  // Fallback: scan QR dari foto yang diambil kamera HP / galeri
+  const handlePhotoUploadScan = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setScanFeedback('Membaca QR dari foto...');
+
+    const img = new Image();
+    const objectUrl = URL.createObjectURL(file);
+    img.onload = () => {
+      try {
+        const canvas = canvasRef.current || document.createElement('canvas');
+        const maxDim = 1000;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const code = jsQR(imgData.data, imgData.width, imgData.height, {
+          inversionAttempts: 'attemptBoth'
+        });
+        if (code && code.data) {
+          handleQrDetected(code.data);
+        } else {
+          setScanFeedback('QR tidak terbaca di foto. Pastikan fokus jelas & pencahayaan cukup, lalu coba lagi.');
+        }
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      setScanFeedback('Gagal membaca file gambar.');
+    };
+    img.src = objectUrl;
   };
 
+  // Initial load: jika ada ?p=..., langsung verifikasi; jika tidak, langsung buka kamera scanner
   useEffect(() => {
-    fetchCardStatus();
-  }, [promoId, kruNo]);
+    if (initialPromoId) {
+      fetchCardStatus(initialPromoId, initialKruNo);
+    } else {
+      startCamera();
+    }
+    return () => {
+      stopCamera();
+    };
+  }, []);
+
+  const openNextScan = () => {
+    setResult(null);
+    setErrorMsg('');
+    setCheckInError('');
+    setJustCheckedIn(false);
+    setMode('scanner');
+    try {
+      window.history.replaceState(null, '', '/scan-kru');
+    } catch {
+      // ignore
+    }
+    setTimeout(() => {
+      startCamera();
+    }, 80);
+  };
 
   const handleCheckIn = async (e) => {
     if (e) e.preventDefault();
@@ -79,8 +320,8 @@ export default function PublicKruVerify() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          promoId,
-          kruNo: parseInt(kruNo, 10) || 1,
+          promoId: activePromoId,
+          kruNo: parseInt(activeKruNo, 10) || 1,
           pin: pin.trim(),
           gateOfficer: officerName.trim() || 'Petugas Gerbang'
         })
@@ -95,7 +336,6 @@ export default function PublicKruVerify() {
         return;
       }
 
-      // Simpan PIN & Nama Petugas di HP ini agar scan berikutnya cukup 1 klik
       localStorage.setItem(PIN_STORAGE_KEY, pin.trim());
       setHasSavedPin(true);
       if (officerName.trim()) {
@@ -122,7 +362,6 @@ export default function PublicKruVerify() {
   const card = result?.card;
   const scan = result?.scanStatus;
 
-  // Tentukan status utama
   let statusType = 'loading';
   if (!loading) {
     if (errorMsg || !card) {
@@ -140,6 +379,8 @@ export default function PublicKruVerify() {
 
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col items-center justify-center p-4 font-sans text-slate-900">
+      <canvas ref={canvasRef} className="hidden" />
+
       <div className="w-full max-w-md bg-white rounded-3xl shadow-xl border border-slate-200 overflow-hidden">
         {/* Header Resmi TMR */}
         <div className="bg-slate-900 text-white px-5 py-4 flex items-center justify-between gap-3">
@@ -152,33 +393,141 @@ export default function PublicKruVerify() {
                 Taman Margasatwa Ragunan
               </div>
               <h1 className="text-sm font-black tracking-wide uppercase">
-                Verifikasi Kartu Kru Promo
+                {mode === 'scanner' ? 'Scanner QR Kru Promo' : 'Verifikasi Kartu Kru Promo'}
               </h1>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={fetchCardStatus}
-            disabled={loading}
-            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 transition-all"
-            title="Muat ulang status"
-          >
-            <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
-          </button>
+
+          {mode === 'verify' ? (
+            <button
+              type="button"
+              onClick={() => fetchCardStatus(activePromoId, activeKruNo)}
+              disabled={loading}
+              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 transition-all"
+              title="Muat ulang status"
+            >
+              <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
+            </button>
+          ) : (
+            <span className="px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[10px] font-black uppercase">
+              Gerbang
+            </span>
+          )}
         </div>
 
         {/* Body */}
         <div className="p-5">
-          {loading ? (
+          {mode === 'scanner' ? (
+            <div className="space-y-4">
+              <div className="text-center space-y-1">
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-extrabold">
+                  <QrCode size={14} /> Arahkan Kamera ke QR Kartu Kru
+                </div>
+                <p className="text-xs font-semibold text-slate-500">
+                  Otomatis memeriksa masa berlaku hari ini &amp; mencegah kartu dipakai 2&times;.
+                </p>
+              </div>
+
+              {/* Viewport Kamera Live */}
+              <div className="relative w-full aspect-square bg-slate-950 rounded-2xl overflow-hidden border-2 border-slate-900 shadow-inner flex items-center justify-center">
+                <video
+                  ref={videoRef}
+                  playsInline
+                  muted
+                  autoPlay
+                  className={`w-full h-full object-cover ${cameraActive ? 'opacity-100' : 'opacity-0'}`}
+                />
+
+                {cameraActive && (
+                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                    <div className="w-56 h-56 border-2 border-emerald-400/90 rounded-2xl shadow-[0_0_0_9999px_rgba(0,0,0,0.45)] relative">
+                      <div className="absolute -top-0.5 -left-0.5 w-6 h-6 border-t-4 border-l-4 border-emerald-400 rounded-tl-lg" />
+                      <div className="absolute -top-0.5 -right-0.5 w-6 h-6 border-t-4 border-r-4 border-emerald-400 rounded-tr-lg" />
+                      <div className="absolute -bottom-0.5 -left-0.5 w-6 h-6 border-b-4 border-l-4 border-emerald-400 rounded-bl-lg" />
+                      <div className="absolute -bottom-0.5 -right-0.5 w-6 h-6 border-b-4 border-r-4 border-emerald-400 rounded-br-lg" />
+                      <div className="absolute inset-x-3 top-1/2 h-0.5 bg-emerald-400/80 animate-pulse" />
+                    </div>
+                  </div>
+                )}
+
+                {cameraStarting && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-white bg-slate-900/85">
+                    <Loader2 size={32} className="animate-spin text-emerald-400" />
+                    <span className="text-xs font-bold">Menyalakan kamera...</span>
+                  </div>
+                )}
+
+                {!cameraActive && !cameraStarting && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-slate-300">
+                    <Camera size={40} className="text-slate-400" />
+                    <p className="text-xs font-semibold leading-relaxed">
+                      {cameraError || 'Tekan tombol di bawah untuk mengaktifkan kamera pemindai QR.'}
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {scanFeedback && (
+                <div className="text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2.5 text-center">
+                  {scanFeedback}
+                </div>
+              )}
+
+              {/* Tombol Kontrol Kamera & Backup Foto */}
+              <div className="grid grid-cols-2 gap-2.5">
+                {cameraActive ? (
+                  <button
+                    type="button"
+                    onClick={stopCamera}
+                    className="py-3 px-3 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 font-black text-xs flex items-center justify-center gap-1.5 transition-all"
+                  >
+                    <StopCircle size={16} /> Matikan Kamera
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={startCamera}
+                    className="py-3 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs flex items-center justify-center gap-1.5 shadow-sm transition-all"
+                  >
+                    <Camera size={16} /> Aktifkan Kamera
+                  </button>
+                )}
+
+                <label className="cursor-pointer py-3 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-black text-xs flex items-center justify-center gap-1.5 shadow-sm transition-all">
+                  <ImagePlus size={16} /> Ambil Foto QR
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    onChange={handlePhotoUploadScan}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              <div className="text-center text-[11px] font-semibold text-slate-400 pt-1">
+                Sistem Verifikasi Resmi &bull; Taman Margasatwa Ragunan
+              </div>
+            </div>
+          ) : loading ? (
             <div className="py-12 flex flex-col items-center justify-center gap-3 text-slate-500">
               <Loader2 size={36} className="animate-spin text-emerald-600" />
               <p className="text-xs font-bold uppercase tracking-wider">Memeriksa keaslian kartu...</p>
             </div>
           ) : statusType === 'notfound' ? (
-            <div className="bg-rose-50 border-2 border-rose-300 rounded-2xl p-6 text-center space-y-2">
-              <XCircle size={48} className="text-rose-600 mx-auto" />
-              <h2 className="text-lg font-black text-rose-900 uppercase">Kartu Tidak Terdaftar</h2>
-              <p className="text-xs font-semibold text-rose-700 leading-relaxed">{errorMsg}</p>
+            <div className="space-y-4">
+              <div className="bg-rose-50 border-2 border-rose-300 rounded-2xl p-6 text-center space-y-2">
+                <XCircle size={48} className="text-rose-600 mx-auto" />
+                <h2 className="text-lg font-black text-rose-900 uppercase">Kartu Tidak Terdaftar</h2>
+                <p className="text-xs font-semibold text-rose-700 leading-relaxed">{errorMsg}</p>
+              </div>
+              <button
+                type="button"
+                onClick={openNextScan}
+                className="w-full py-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-black text-sm flex items-center justify-center gap-2 shadow-sm transition-all"
+              >
+                <Camera size={18} /> Scan Kartu Kru Lainnya
+              </button>
             </div>
           ) : (
             <div className="space-y-4">
@@ -309,7 +658,7 @@ export default function PublicKruVerify() {
                 )}
               </div>
 
-              {/* Aksi Check-In Petugas Gerbang (hanya muncul jika valid & belum scan hari ini) */}
+              {/* Aksi Check-In Petugas Gerbang */}
               {statusType === 'valid_ready' && (
                 <form onSubmit={handleCheckIn} className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-4 space-y-3">
                   <div className="flex items-center justify-between">
@@ -378,6 +727,15 @@ export default function PublicKruVerify() {
                   </button>
                 </form>
               )}
+
+              {/* Tombol Scan Kartu Berikutnya */}
+              <button
+                type="button"
+                onClick={openNextScan}
+                className="w-full py-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-black text-sm flex items-center justify-center gap-2 shadow-sm transition-all"
+              >
+                <Camera size={18} /> Scan Kartu Kru Berikutnya
+              </button>
 
               <div className="text-center text-[11px] font-semibold text-slate-400 pt-1">
                 Sistem Verifikasi Resmi &bull; Taman Margasatwa Ragunan

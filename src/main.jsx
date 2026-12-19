@@ -8,10 +8,15 @@ const PublicAvailability = lazy(() => import('./PublicAvailability.jsx'));
 const PublicPromoAR = lazy(() => import('./PublicPromoAR.jsx'));
 const PublicKruVerify = lazy(() => import('./PublicKruVerify.jsx'));
 
-const isUploadRoute = window.location.pathname.startsWith('/upload');
-const isAvailabilityRoute = window.location.pathname.startsWith('/ketersediaan');
-const isPromoARRoute = window.location.pathname.startsWith('/ar-promo');
-const isKruVerifyRoute = window.location.pathname.startsWith('/cek-kru');
+const currentPath = window.location.pathname.toLowerCase();
+const isUploadRoute = currentPath.startsWith('/upload');
+const isAvailabilityRoute = currentPath.startsWith('/ketersediaan');
+const isPromoARRoute = currentPath.startsWith('/ar-promo');
+const isKruVerifyRoute =
+  currentPath.startsWith('/cek-kru') ||
+  currentPath.startsWith('/scan-kru') ||
+  currentPath.includes('/cek-kru') ||
+  currentPath.includes('/scan-kru');
 
 const LoadingFallback = () => (
   <div className="h-screen w-full flex flex-col items-center justify-center bg-[#F4F7F4] text-emerald-900 gap-3">
