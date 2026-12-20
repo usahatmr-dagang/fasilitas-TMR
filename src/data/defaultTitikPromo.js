@@ -1410,7 +1410,8 @@ export const mergeTitikWithFirestore = (remotePoints = []) => {
     return defaultTitikPromoList;
   }
 
-  return defaultTitikPromoList.map((def) => {
+  const defaultIdSet = new Set(defaultTitikPromoList.map((d) => d.id));
+  const mergedDefaults = defaultTitikPromoList.map((def) => {
     const found = remotePoints.find((r) => r.id === def.id || r.nomor === def.nomor);
     if (!found) return def;
 
@@ -1426,14 +1427,58 @@ export const mergeTitikWithFirestore = (remotePoints = []) => {
       ...def,
       zona: found.zona !== undefined ? found.zona : def.zona,
       keterangan: found.keterangan !== undefined && found.keterangan !== '' ? found.keterangan : def.keterangan,
+      patokan: found.patokan !== undefined ? found.patokan : (def.patokan || ''),
       nama: isCurrentVersion && found.nama ? found.nama : def.nama,
       lat: hasValidCoords ? found.lat : def.lat,
       lng: hasValidCoords ? found.lng : def.lng,
       labelDirection: found.labelDirection || '',
       customPhotoCount: typeof found.customPhotoCount === 'number' ? found.customPhotoCount : 0,
       removedDefaultPhotoCount: typeof found.removedDefaultPhotoCount === 'number' ? found.removedDefaultPhotoCount : 0,
+      calibratedAt: found.calibratedAt || '',
+      gpsAccuracy: typeof found.gpsAccuracy === 'number' ? found.gpsAccuracy : null,
+      headingDeg: typeof found.headingDeg === 'number' ? found.headingDeg : null,
       mapVersion: isCurrentVersion ? found.mapVersion : def.mapVersion,
       photos: def.photos
     };
   });
+
+  // Sertakan titik tambahan baru yang ditambahkan admin langsung di lapangan (Stand 82, 83, dst.)
+  const extraCustomPoints = remotePoints
+    .filter((r) => {
+      if (!r || !r.id || defaultIdSet.has(r.id) || r.deleted === true) return false;
+      const isCurrentVersion = Number(r.mapVersion || 0) >= PROMO_MAP_VERSION;
+      const hasValidCoords =
+        typeof r.lat === 'number' &&
+        !Number.isNaN(r.lat) &&
+        typeof r.lng === 'number' &&
+        !Number.isNaN(r.lng);
+      return isCurrentVersion && hasValidCoords;
+    })
+    .map((r) => {
+      const num = Number(r.nomor) || parseInt(String(r.id).replace(/\D/g, ''), 10) || 999;
+      return {
+        id: r.id,
+        kode: r.kode || r.id,
+        nomor: num,
+        nama: r.nama || `Stand ${String(num).padStart(2, '0')}`,
+        kmlLabel: r.nama || `Stand ${num}`,
+        zona: r.zona || '',
+        keterangan: r.keterangan || '',
+        patokan: r.patokan || '',
+        lat: r.lat,
+        lng: r.lng,
+        labelDirection: r.labelDirection || '',
+        customPhotoCount: typeof r.customPhotoCount === 'number' ? r.customPhotoCount : 0,
+        removedDefaultPhotoCount: typeof r.removedDefaultPhotoCount === 'number' ? r.removedDefaultPhotoCount : 0,
+        calibratedAt: r.calibratedAt || '',
+        gpsAccuracy: typeof r.gpsAccuracy === 'number' ? r.gpsAccuracy : null,
+        headingDeg: typeof r.headingDeg === 'number' ? r.headingDeg : null,
+        isCustomPoint: true,
+        mapVersion: r.mapVersion,
+        photos: []
+      };
+    })
+    .sort((a, b) => (a.nomor || 0) - (b.nomor || 0));
+
+  return [...mergedDefaults, ...extraCustomPoints];
 };

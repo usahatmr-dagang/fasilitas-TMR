@@ -2494,6 +2494,40 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
                     )}
                   </div>
 
+                  {/* PANEL LINK LOKASI RINGAN UNTUK PIC PROMO (HANYA STAND INI + KIRI KANAN) */}
+                  <div className="bg-emerald-50/80 border border-emerald-200 rounded-2xl p-3 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-emerald-900 flex items-center gap-1">
+                        <MapPin size={12} className="text-emerald-600" /> Link Lokasi PIC (Ringan)
+                      </span>
+                      <p className="text-[10px] font-semibold text-emerald-700 mt-0.5">
+                        Hanya tampilkan {selectedTitik.nama} + tetangga kiri &amp; kanannya.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const picUrl = `${window.location.origin}/lokasi-promo?titik=${encodeURIComponent(selectedTitik.id)}&date=${encodeURIComponent(selectedDate)}`;
+                          navigator.clipboard?.writeText(picUrl)
+                            .then(() => showToast(`Link Lokasi PIC (${selectedTitik.nama}) tersalin!`))
+                            .catch(() => window.prompt('Salin link lokasi PIC berikut:', picUrl));
+                        }}
+                        className="px-2 py-1.5 bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-lg text-[10px] font-bold flex items-center gap-1 shadow-xs transition-all"
+                      >
+                        <Copy size={10} /> Salin Link
+                      </button>
+                      <a
+                        href={`/lokasi-promo?titik=${encodeURIComponent(selectedTitik.id)}&date=${encodeURIComponent(selectedDate)}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="px-2 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-bold flex items-center gap-1 shadow-xs transition-all"
+                      >
+                        <ExternalLink size={10} /> Buka
+                      </a>
+                    </div>
+                  </div>
+
                   {/* PANEL WEBAR LOKASI & FOTO SIMULASI TENDA AI */}
                   <div className="bg-violet-50/80 border border-violet-200 rounded-2xl p-3 space-y-2">
                     <div className="flex items-center justify-between gap-2">

@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, CheckCircle2, Download, Search, X, Loader2, Info, Settings, Save, ArrowLeft, Trash2, Edit, Lock, MapPin, Phone, Layers, FileSpreadsheet, BadgeCheck } from 'lucide-react';
+import React, { useState, useEffect, lazy, Suspense } from 'react';
+import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, CheckCircle2, Download, Search, X, Loader2, Info, Settings, Save, ArrowLeft, Trash2, Edit, Lock, MapPin, Phone, Layers, FileSpreadsheet, BadgeCheck, Crosshair } from 'lucide-react';
 import { db, auth } from './firebase';
 import { collection, onSnapshot, doc, updateDoc, setDoc, getDoc, deleteDoc } from 'firebase/firestore';
 import { signInWithEmailAndPassword } from 'firebase/auth';
@@ -14,6 +14,8 @@ import TitikPromoManager from './components/TitikPromoManager';
 import LaporanRekapView from './components/LaporanRekapView';
 import KartuKruManager from './components/KartuKruManager';
 import { isPromoOnDate, extractPromoDates } from './utils/promoDateHelper';
+
+const PromoFieldMapper = lazy(() => import('./components/PromoFieldMapper'));
 
 // Konversi angka ke teks (Terbilang)
 const terbilang = (angka) => {
@@ -61,6 +63,7 @@ export default function PromoDashboard({ onNavigate }) {
 
   // Map Modal State
   const [showMapModal, setShowMapModal] = useState(false);
+  const [showFieldMapper, setShowFieldMapper] = useState(false);
   const [mapTargetDate, setMapTargetDate] = useState(null);
   const [mapTargetTitik, setMapTargetTitik] = useState(null);
   const [kruTargetPromoId, setKruTargetPromoId] = useState(null);
@@ -1085,6 +1088,14 @@ export default function PromoDashboard({ onNavigate }) {
           </button>
           <button 
             type="button"
+            onClick={() => setShowFieldMapper(true)}
+            className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold transition-all shadow-md shadow-blue-600/20"
+            title="Mapping / geser / tambah titik stand langsung di lokasi menggunakan GPS HP"
+          >
+            <Crosshair size={18} /> Mapping Lapangan (HP)
+          </button>
+          <button 
+            type="button"
             onClick={() => {
               const d = selectedDate || new Date();
               const dateStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -1265,6 +1276,20 @@ export default function PromoDashboard({ onNavigate }) {
           </div>
         )}
       </div>
+
+      {/* Mobile GPS Field Mapper Modal (Lazy-loaded, super ringan) */}
+      {showFieldMapper && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-50 bg-slate-950/90 flex flex-col items-center justify-center text-white gap-3">
+              <Loader2 className="animate-spin text-emerald-400" size={36} />
+              <span className="text-xs font-bold uppercase tracking-wider">Membuka Mapping Lapangan (GPS)...</span>
+            </div>
+          }
+        >
+          <PromoFieldMapper onClose={() => setShowFieldMapper(false)} />
+        </Suspense>
+      )}
 
       {/* Interactive Map View Modal (100 Titik) */}
       {showMapModal && (

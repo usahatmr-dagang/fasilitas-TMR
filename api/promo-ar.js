@@ -67,6 +67,17 @@ export default async function handler(req, res) {
     }
 
     // Mode 2: Daftar publik aman promo yang sudah ditempatkan di titik stand
+    // Opsional ?titikIds=TP-011,TP-012,TP-013 agar halaman PIC super ringan (hanya kiri-kanan stand)
+    const rawTitikFilter = String(req.query?.titikIds || '').trim();
+    const filterSet = rawTitikFilter
+      ? new Set(
+          rawTitikFilter
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        )
+      : null;
+
     const snapshot = await getDocs(collection(db, 'promoList'));
     const publicPlacements = [];
 
@@ -78,6 +89,23 @@ export default async function handler(req, res) {
         Boolean(data.titikId);
 
       if (!hasPlacement) return;
+
+      if (filterSet) {
+        const promoTitikIds = [];
+        if (Array.isArray(data.titikAllocations)) {
+          data.titikAllocations.forEach((a) => {
+            if (a?.titikId) promoTitikIds.push(a.titikId);
+          });
+        }
+        if (Array.isArray(data.titikIds)) {
+          data.titikIds.forEach((id) => {
+            if (id) promoTitikIds.push(id);
+          });
+        }
+        if (data.titikId) promoTitikIds.push(data.titikId);
+        const matches = promoTitikIds.some((id) => filterSet.has(id));
+        if (!matches) return;
+      }
 
       publicPlacements.push({
         id: d.id,

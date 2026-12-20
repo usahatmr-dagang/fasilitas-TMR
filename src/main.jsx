@@ -7,11 +7,14 @@ const PublicUpload = lazy(() => import('./PublicUpload.jsx'));
 const PublicAvailability = lazy(() => import('./PublicAvailability.jsx'));
 const PublicPromoAR = lazy(() => import('./PublicPromoAR.jsx'));
 const PublicKruVerify = lazy(() => import('./PublicKruVerify.jsx'));
+const PublicLokasiPromo = lazy(() => import('./PublicLokasiPromo.jsx'));
 
 const currentPath = window.location.pathname.toLowerCase();
 const isUploadRoute = currentPath.startsWith('/upload');
 const isAvailabilityRoute = currentPath.startsWith('/ketersediaan');
 const isPromoARRoute = currentPath.startsWith('/ar-promo');
+const isLokasiPromoRoute =
+  currentPath.startsWith('/lokasi-promo') || currentPath.includes('/lokasi-promo');
 const isKruVerifyRoute =
   currentPath.startsWith('/cek-kru') ||
   currentPath.startsWith('/scan-kru') ||
@@ -34,6 +37,8 @@ createRoot(document.getElementById('root')).render(
         <PublicAvailability />
       ) : isPromoARRoute ? (
         <PublicPromoAR />
+      ) : isLokasiPromoRoute ? (
+        <PublicLokasiPromo />
       ) : isKruVerifyRoute ? (
         <PublicKruVerify />
       ) : (
