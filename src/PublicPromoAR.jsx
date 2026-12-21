@@ -448,7 +448,9 @@ export default function PublicPromoAR() {
     const aiPhoto = cached?.aiTentPhoto || BUILTIN_AI_TENT_PHOTOS[stand.id] || null;
     const removed = Array.isArray(cached?.removedDefaultPhotos) ? cached.removedDefaultPhotos : [];
     const defaultPhotos = (stand.photos || []).filter(p => !removed.includes(p));
-    const customPhotos = (cached?.customPhotos || []).map(c => c.dataUrl).filter(Boolean);
+    const customPhotos = (cached?.customPhotos || [])
+      .map((c) => (typeof c === 'string' ? c : (c?.dataUrl || c?.src || c?.url || '')))
+      .filter(Boolean);
     return {
       aiPhoto,
       realPhotos: [...defaultPhotos, ...customPhotos]

@@ -1185,12 +1185,20 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
         label: `${selectedTitik.nama} - Foto ${idx + 1}`,
         isDefault: true
       }));
-    const customs = (customPhotos || []).map((item, idx) => ({
-      id: item.id,
-      src: item.dataUrl,
-      label: `${selectedTitik.nama} - Foto Upload ${idx + 1}`,
-      isDefault: false
-    }));
+    const customs = (customPhotos || [])
+      .map((item, idx) => {
+        const isStr = typeof item === 'string';
+        const src = isStr ? item : (item?.dataUrl || item?.src || item?.url || '');
+        const id = isStr ? `legacy-${idx}-${src.slice(0, 24)}` : (item?.id || `custom-${idx}`);
+        return {
+          id,
+          src,
+          rawIndex: idx,
+          label: `${selectedTitik.nama} - Foto Upload ${idx + 1}`,
+          isDefault: false
+        };
+      })
+      .filter((p) => Boolean(p.src));
     return [...defaults, ...customs];
   }, [selectedTitik, customPhotos, removedDefaultPhotos]);
 
@@ -1321,7 +1329,12 @@ export default function PromoMapView({ promoList = [], initialDate = null, initi
           ? removedDefaultPhotos
           : [...removedDefaultPhotos, photoItem.id];
       } else {
-        updatedCustom = customPhotos.filter(p => p.id !== photoItem.id);
+        updatedCustom = customPhotos.filter((p, idx) => {
+          if (typeof p === 'string') {
+            return p !== photoItem.src && idx !== photoItem.rawIndex;
+          }
+          return p?.id !== photoItem.id;
+        });
       }
 
       await setDoc(

@@ -64,7 +64,11 @@ const compressCameraPhoto = (file, maxDim = 900, quality = 0.72) =>
         canvas.height = h;
         const ctx = canvas.getContext('2d');
         ctx.drawImage(img, 0, 0, w, h);
-        resolve(canvas.toDataURL('image/jpeg', quality));
+        let dataUrl = canvas.toDataURL('image/jpeg', quality);
+        if (dataUrl.length > 180000) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.56);
+        }
+        resolve(dataUrl);
       };
       img.src = reader.result;
     };
@@ -529,7 +533,21 @@ export default function PromoFieldMapper({ onClose }) {
       const prevPhotos = existingSnap.exists() && Array.isArray(existingSnap.data().customPhotos)
         ? existingSnap.data().customPhotos
         : [];
-      const updatedPhotos = [...prevPhotos, dataUrl];
+      // Normalisasi format lama jika sempat tersimpan sebagai string polos, lalu tambah objek standar { id, dataUrl, uploadedAt }
+      const normalizedPrev = prevPhotos
+        .map((item, idx) =>
+          typeof item === 'string'
+            ? { id: `photo-legacy-${idx}-${Date.now()}`, dataUrl: item, uploadedAt: new Date().toISOString() }
+            : item
+        )
+        .filter((item) => item && item.dataUrl);
+
+      const newPhotoItem = {
+        id: `photo-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        dataUrl,
+        uploadedAt: new Date().toISOString()
+      };
+      const updatedPhotos = [...normalizedPrev, newPhotoItem].slice(-5);
 
       await setDoc(
         photoRef,

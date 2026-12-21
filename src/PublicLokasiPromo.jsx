@@ -142,7 +142,11 @@ export default function PublicLokasiPromo() {
         if (cancelled) return;
         const removed = new Set(json?.removedDefaultPhotos || []);
         const defaults = (targetTitik.photos || []).filter((p) => !removed.has(p));
-        const custom = Array.isArray(json?.customPhotos) ? json.customPhotos : [];
+        const custom = Array.isArray(json?.customPhotos)
+          ? json.customPhotos
+              .map((item) => (typeof item === 'string' ? item : (item?.dataUrl || item?.src || item?.url || '')))
+              .filter(Boolean)
+          : [];
         // Foto lapangan terbaru di depan
         setStandPhotos([...custom.reverse(), ...defaults]);
       })
