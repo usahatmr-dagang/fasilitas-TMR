@@ -136,6 +136,37 @@ function buildAdaptiveDateGridHtml(dates = []) {
   return `<div class="date-grid" style="grid-template-columns: repeat(${cols}, minmax(0, 1fr));">${cellsHtml}</div>`;
 }
 
+// Ikon SVG vektor hitam-putih tajam untuk cetak printer B&W (Motor & Mobil)
+const MOTOR_SVG_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5.5" cy="17.5" r="3"/><circle cx="18.5" cy="17.5" r="3"/><path d="M15 6h3l2 5.5"/><path d="M5.5 17.5H12l2.5-6H9.5l-2 3"/><path d="M12 17.5l3-6h3.5"/></svg>`;
+const MOBIL_SVG_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 17h14v-5l-2-5H7l-2 5v5Z"/><circle cx="7.5" cy="17" r="2"/><circle cx="16.5" cy="17" r="2"/><path d="M5 12h14"/></svg>`;
+
+function buildVehicleStripHtml(card, isDark = true) {
+  const badges = [];
+  const isPaid = card.statusBayar === 'Lunas';
+  const paidClass = isDark ? 'veh-paid-dark' : 'veh-paid-light';
+
+  if (card.assignedMobil > 0) {
+    const seq = card.totalMobil > 0 && card.totalMobil < card.totalKru ? ` (${card.mobilSeq}/${card.totalMobil})` : '';
+    const extraCount = card.assignedMobil > 1 ? `${card.assignedMobil}× ` : '';
+    const text = isPaid
+      ? `${extraCount}LUNAS KENDARAAN MOBIL${seq}`
+      : `${extraCount}KENDARAAN MOBIL${seq}`;
+    badges.push(`<span class="veh-pill ${isPaid ? paidClass : 'veh-check'}"><span class="veh-ico">${MOBIL_SVG_ICON}</span><span>${escapeHtml(text)}</span></span>`);
+  }
+
+  if (card.assignedMotor > 0) {
+    const seq = card.totalMotor > 0 && card.totalMotor < card.totalKru ? ` (${card.motorSeq}/${card.totalMotor})` : '';
+    const extraCount = card.assignedMotor > 1 ? `${card.assignedMotor}× ` : '';
+    const text = isPaid
+      ? `${extraCount}LUNAS KENDARAAN MOTOR${seq}`
+      : `${extraCount}KENDARAAN MOTOR${seq}`;
+    badges.push(`<span class="veh-pill ${isPaid ? paidClass : 'veh-check'}"><span class="veh-ico">${MOTOR_SVG_ICON}</span><span>${escapeHtml(text)}</span></span>`);
+  }
+
+  if (badges.length === 0) return '';
+  return `<div class="vehicle-strip">${badges.join('')}</div>`;
+}
+
 /**
  * Cetak Kartu Tanda Kru Promo format Kertas F4 Landscape (330 x 215 mm) -> 8 Kartu Portrait (~7,6 x 9,8 cm) per lembar
  * @param {Array} promosWithConfig - array of { promo, jumlahKru, jumlahMotor, jumlahMobil, statusBayar, dates? }
@@ -150,6 +181,8 @@ export const openKartuKruPrintWindow = async (promosWithConfig = [], options = {
   for (const item of promosWithConfig) {
     const promo = item.promo || item;
     const totalKru = Math.max(1, parseInt(item.jumlahKru ?? promo.kruTicket?.jumlahKru, 10) || 1);
+    const totalMotor = Math.max(0, parseInt(item.jumlahMotor ?? promo.kruTicket?.jumlahMotor, 10) || 0);
+    const totalMobil = Math.max(0, parseInt(item.jumlahMobil ?? promo.kruTicket?.jumlahMobil, 10) || 0);
     const dates = Array.isArray(item.dates) && item.dates.length > 0
       ? item.dates
       : extractPromoDates(promo);
@@ -158,6 +191,27 @@ export const openKartuKruPrintWindow = async (promosWithConfig = [], options = {
     const produk = promo.namaProduk || promo.namaPerusahaan || 'Promo TMR';
     const perusahaan = promo.namaPerusahaan || '';
     const statusBayar = item.statusBayar || promo.kruTicket?.statusBayar || 'Lunas';
+
+    // Distribusi kuota kendaraan ke kartu 1..N secara adil (anti-penyalahgunaan: jika bayar 2 motor dari 6 kru, hanya 2 kartu yang mendapat lambang motor)
+    const vehicleSlots = Array.from({ length: totalKru }, () => ({
+      motor: 0,
+      mobil: 0,
+      motorSeq: 0,
+      mobilSeq: 0
+    }));
+    let cursor = 0;
+    for (let m = 1; m <= totalMobil; m++) {
+      const slotIdx = cursor % totalKru;
+      vehicleSlots[slotIdx].mobil += 1;
+      if (!vehicleSlots[slotIdx].mobilSeq) vehicleSlots[slotIdx].mobilSeq = m;
+      cursor++;
+    }
+    for (let b = 1; b <= totalMotor; b++) {
+      const slotIdx = cursor % totalKru;
+      vehicleSlots[slotIdx].motor += 1;
+      if (!vehicleSlots[slotIdx].motorSeq) vehicleSlots[slotIdx].motorSeq = b;
+      cursor++;
+    }
 
     for (let k = 1; k <= totalKru; k++) {
       // Gunakan token internal (BUKAN URL web) agar jika di-scan Google Camera/HP pengunjung tidak membuka web fasilitas
@@ -174,10 +228,17 @@ export const openKartuKruPrintWindow = async (promosWithConfig = [], options = {
         console.error('QR generate error:', err);
       }
 
+      const vSlot = vehicleSlots[k - 1];
       cards.push({
         promoId: promo.id,
         kruNo: k,
         totalKru,
+        totalMotor,
+        totalMobil,
+        assignedMotor: vSlot.motor,
+        assignedMobil: vSlot.mobil,
+        motorSeq: vSlot.motorSeq,
+        mobilSeq: vSlot.mobilSeq,
         serial: `TMR-KRU-${String(k).padStart(2, '0')}/${String(totalKru).padStart(2, '0')}`,
         produk,
         perusahaan,
@@ -250,6 +311,8 @@ export const openKartuKruPrintWindow = async (promosWithConfig = [], options = {
                   <span class="name-lbl">NAMA KRU:</span>
                   <span class="name-line"></span>
                 </div>
+
+                ${buildVehicleStripHtml(c, isDark)}
 
                 <div class="sec-grid">
                   <div class="stamp-box">
@@ -533,6 +596,56 @@ export const openKartuKruPrintWindow = async (promosWithConfig = [], options = {
       flex: 1;
       border-bottom: 0.35mm dotted #262626;
       height: 3.8mm;
+    }
+    .vehicle-strip {
+      margin-top: 1.2mm;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 1mm;
+    }
+    .veh-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 1.2mm;
+      width: 100%;
+      padding: 0.7mm 1.8mm;
+      border-radius: 1.2mm;
+      font-size: 6.3pt;
+      font-weight: 900;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      line-height: 1.1;
+    }
+    .veh-paid-dark {
+      background: #111111;
+      color: #ffffff;
+      border: 0.4mm solid #111111;
+    }
+    .veh-paid-light {
+      background: #efefef;
+      color: #111111;
+      border: 0.45mm solid #111111;
+    }
+    .veh-check {
+      background: #f5f5f5;
+      color: #111111;
+      border: 0.4mm dashed #111111;
+    }
+    .veh-ico {
+      width: 3.4mm;
+      height: 3.4mm;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .veh-ico svg {
+      width: 100%;
+      height: 100%;
+      display: block;
     }
     .sec-grid {
       margin-top: 1.4mm;
