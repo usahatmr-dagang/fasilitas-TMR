@@ -1,5 +1,5 @@
 import React, { useState, useEffect, lazy, Suspense } from 'react';
-import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, CheckCircle2, Download, Search, X, Loader2, Info, Settings, Save, ArrowLeft, Trash2, Edit, Lock, MapPin, Phone, Layers, FileSpreadsheet, BadgeCheck, Crosshair } from 'lucide-react';
+import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, CheckCircle2, Download, Search, X, Loader2, Info, Settings, Save, ArrowLeft, Trash2, Edit, Lock, MapPin, Phone, Layers, FileSpreadsheet, BadgeCheck, Crosshair, Plus, Minus } from 'lucide-react';
 import { db, auth } from './firebase';
 import { collection, onSnapshot, doc, updateDoc, setDoc, getDoc, deleteDoc } from 'firebase/firestore';
 import { signInWithEmailAndPassword } from 'firebase/auth';
@@ -13,7 +13,7 @@ import PromoMapView from './components/PromoMapView';
 import TitikPromoManager from './components/TitikPromoManager';
 import LaporanRekapView from './components/LaporanRekapView';
 import KartuKruManager from './components/KartuKruManager';
-import { isPromoOnDate, extractPromoDates } from './utils/promoDateHelper';
+import { isPromoOnDate, extractPromoDates, normalizeDateToYMD, generateDatesRange } from './utils/promoDateHelper';
 
 const PromoFieldMapper = lazy(() => import('./components/PromoFieldMapper'));
 
@@ -49,6 +49,108 @@ const getMonthDays = (year, month) => {
 };
 
 const monthNames = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
+
+// Helper: Format teks resmi tanggalPromo dari daftar selectedDates (identik dengan PublicPromoForm)
+const buildTanggalPromoText = (items = []) => {
+  const valid = (items || [])
+    .filter((it) => it && it.date)
+    .sort((a, b) => a.date.localeCompare(b.date));
+  if (valid.length === 0) return '';
+
+  const formatDatesGroup = (dateStrings) => {
+    const byMonthYear = {};
+    dateStrings.forEach((dStr) => {
+      const [y, m, d] = dStr.split('-');
+      const my = `${monthNames[parseInt(m, 10) - 1] || m} ${y}`;
+      if (!byMonthYear[my]) byMonthYear[my] = [];
+      byMonthYear[my].push(parseInt(d, 10));
+    });
+    const monthParts = [];
+    for (const [my, days] of Object.entries(byMonthYear)) {
+      const uniqDays = [...new Set(days)].sort((a, b) => a - b);
+      if (uniqDays.length === 1) {
+        monthParts.push(`${uniqDays[0]} ${my}`);
+      } else if (uniqDays.length === 2) {
+        monthParts.push(`${uniqDays[0]} dan ${uniqDays[1]} ${my}`);
+      } else {
+        const last = uniqDays.pop();
+        monthParts.push(`${uniqDays.join(', ')} dan ${last} ${my}`);
+      }
+    }
+    if (monthParts.length === 1) return monthParts[0];
+    if (monthParts.length === 2) return `${monthParts[0]} dan ${monthParts[1]}`;
+    const lastPart = monthParts.pop();
+    return `${monthParts.join(', ')} dan ${lastPart}`;
+  };
+
+  const firstTitik = parseInt(valid[0].titik, 10) || 1;
+  const allTitikSame = valid.every((it) => (parseInt(it.titik, 10) || 1) === firstTitik);
+
+  if (allTitikSame) {
+    return `${firstTitik} titik untuk tanggal ${formatDatesGroup(valid.map((it) => it.date))}`;
+  }
+
+  const groups = {};
+  valid.forEach((it) => {
+    const t = parseInt(it.titik, 10) || 1;
+    if (!groups[t]) groups[t] = [];
+    groups[t].push(it.date);
+  });
+  const parts = Object.entries(groups).map(
+    ([t, dateList]) => `${t} titik di tanggal ${formatDatesGroup(dateList)}`
+  );
+  if (parts.length === 1) return parts[0];
+  if (parts.length === 2) return `${parts[0]}, dan ${parts[1]}`;
+  const last = parts.pop();
+  return `${parts.join(', ')}, dan ${last}`;
+};
+
+// Helper: Normalisasi daftar tanggal promo ke [{ date, titik, banner }] untuk editor admin
+const buildInitialEditDates = (promo) => {
+  if (!promo) return [];
+  const defaultTitik = Math.max(1, parseInt(promo.jumlahTitik, 10) || 1);
+  const defaultBanner = Math.max(0, parseInt(promo.jumlahBanner, 10) || 0);
+  const byDate = new Map();
+
+  if (Array.isArray(promo.selectedDates) && promo.selectedDates.length > 0) {
+    promo.selectedDates.forEach((item) => {
+      if (typeof item === 'object' && item !== null) {
+        const norm = normalizeDateToYMD(item.date);
+        if (!norm) return;
+        byDate.set(norm, {
+          date: norm,
+          titik: Math.max(1, parseInt(item.titik, 10) || defaultTitik),
+          banner: Math.max(0, item.banner !== undefined && item.banner !== '' ? parseInt(item.banner, 10) || 0 : defaultBanner)
+        });
+      } else {
+        const norm = normalizeDateToYMD(item);
+        if (!norm) return;
+        byDate.set(norm, { date: norm, titik: defaultTitik, banner: defaultBanner });
+      }
+    });
+  }
+
+  if (byDate.size === 0) {
+    extractPromoDates(promo).forEach((dStr) => {
+      if (!dStr) return;
+      byDate.set(dStr, { date: dStr, titik: defaultTitik, banner: defaultBanner });
+    });
+  }
+
+  return Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
+};
+
+// Helper: Tambah N hari dari string YYYY-MM-DD
+const addDaysToYMD = (ymd, deltaDays = 1) => {
+  if (!ymd || !/^\d{4}-\d{2}-\d{2}$/.test(ymd)) {
+    const d = new Date();
+    d.setDate(d.getDate() + deltaDays);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+  const [y, m, day] = ymd.split('-').map(Number);
+  const dt = new Date(y, m - 1, day + deltaDays);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+};
 
 export default function PromoDashboard({ onNavigate }) {
   const [currentDate, setCurrentDate] = useState(new Date());
@@ -86,6 +188,9 @@ export default function PromoDashboard({ onNavigate }) {
     jumlahTransfer: '',
     tanggalTransfer: ''
   });
+  const [editDates, setEditDates] = useState([]); // [{ date: 'YYYY-MM-DD', titik: 1, banner: 0 }]
+  const [showAddRangeBox, setShowAddRangeBox] = useState(false);
+  const [addRangeForm, setAddRangeForm] = useState({ startDate: '', endDate: '' });
   const [isSavingEdit, setIsSavingEdit] = useState(false);
 
   // Lock state
@@ -537,33 +642,181 @@ export default function PromoDashboard({ onNavigate }) {
 
   const openEditModal = (promo) => {
     setEditingPromo(promo);
+    const initialDates = buildInitialEditDates(promo);
+    setEditDates(initialDates);
+    setShowAddRangeBox(false);
+    const nextSuggestedDate =
+      initialDates.length > 0
+        ? addDaysToYMD(initialDates[initialDates.length - 1].date, 1)
+        : addDaysToYMD('', 0);
+    setAddRangeForm({ startDate: nextSuggestedDate, endDate: nextSuggestedDate });
+
+    const cleanTransferNumeric =
+      promo.jumlahTransferNumeric !== undefined && promo.jumlahTransferNumeric !== null && promo.jumlahTransferNumeric !== ''
+        ? String(promo.jumlahTransferNumeric)
+        : String(promo.jumlahTransfer || '').replace(/\D/g, '');
+
     setEditForm({
       namaPerusahaan: promo.namaPerusahaan || '',
       namaPenandaTangan: promo.namaPenandaTangan || '',
       noHp: promo.noHp || '',
       namaProduk: promo.namaProduk || '',
-      jumlahTitik: promo.jumlahTitik || '',
-      jumlahBanner: promo.jumlahBanner || '',
-      jumlahTransfer: promo.jumlahTransfer || '',
+      jumlahTitik: promo.jumlahTitik || (initialDates[0]?.titik ? String(initialDates[0].titik) : '1'),
+      jumlahBanner: promo.jumlahBanner ?? (initialDates[0]?.banner !== undefined ? String(initialDates[0].banner) : '0'),
+      jumlahTransfer: cleanTransferNumeric,
       tanggalTransfer: promo.tanggalTransfer || ''
     });
   };
 
+  // Aksi manipulasi daftar tanggal di modal Edit Data Promo
+  const handleAddSingleEditDate = () => {
+    const defTitik = Math.max(1, parseInt(editForm.jumlahTitik, 10) || 1);
+    const defBanner = Math.max(0, parseInt(editForm.jumlahBanner, 10) || 0);
+    const existingSet = new Set(editDates.map((d) => d.date));
+    let candidate =
+      editDates.length > 0
+        ? addDaysToYMD(editDates[editDates.length - 1].date, 1)
+        : addDaysToYMD('', 0);
+    let guard = 0;
+    while (existingSet.has(candidate) && guard < 60) {
+      candidate = addDaysToYMD(candidate, 1);
+      guard++;
+    }
+    setEditDates((prev) =>
+      [...prev, { date: candidate, titik: defTitik, banner: defBanner }].sort((a, b) =>
+        a.date.localeCompare(b.date)
+      )
+    );
+  };
+
+  const handleAddRangeEditDates = () => {
+    if (!addRangeForm.startDate) return;
+    const endD = addRangeForm.endDate && addRangeForm.endDate >= addRangeForm.startDate
+      ? addRangeForm.endDate
+      : addRangeForm.startDate;
+    const rangeList = generateDatesRange(addRangeForm.startDate, endD);
+    if (rangeList.length === 0) return;
+
+    const defTitik = Math.max(1, parseInt(editForm.jumlahTitik, 10) || 1);
+    const defBanner = Math.max(0, parseInt(editForm.jumlahBanner, 10) || 0);
+    setEditDates((prev) => {
+      const map = new Map(prev.map((item) => [item.date, item]));
+      rangeList.forEach((dStr) => {
+        if (!map.has(dStr)) {
+          map.set(dStr, { date: dStr, titik: defTitik, banner: defBanner });
+        }
+      });
+      return Array.from(map.values()).sort((a, b) => a.date.localeCompare(b.date));
+    });
+    setShowAddRangeBox(false);
+  };
+
+  const handleUpdateEditDateRow = (idx, field, value) => {
+    setEditDates((prev) =>
+      prev.map((row, i) => {
+        if (i !== idx) return row;
+        if (field === 'date') return { ...row, date: value };
+        if (field === 'titik') return { ...row, titik: Math.max(1, parseInt(value, 10) || 1) };
+        if (field === 'banner') return { ...row, banner: Math.max(0, parseInt(value, 10) || 0) };
+        return row;
+      })
+    );
+  };
+
+  const handleRemoveEditDateRow = (idx) => {
+    setEditDates((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const handleApplyGlobalTitikBannerToAllDates = (targetField) => {
+    if (editDates.length === 0) return;
+    if (targetField === 'titik') {
+      const val = Math.max(1, parseInt(editForm.jumlahTitik, 10) || 1);
+      setEditDates((prev) => prev.map((r) => ({ ...r, titik: val })));
+    } else if (targetField === 'banner') {
+      const val = Math.max(0, parseInt(editForm.jumlahBanner, 10) || 0);
+      setEditDates((prev) => prev.map((r) => ({ ...r, banner: val })));
+    }
+  };
+
   const handleSaveEdit = async () => {
     if (!editingPromo) return;
+
+    // Bersihkan, deduplikasi, dan urutkan tanggal yang valid
+    const dedupMap = new Map();
+    editDates.forEach((row) => {
+      const norm = normalizeDateToYMD(row.date);
+      if (!norm) return;
+      dedupMap.set(norm, {
+        date: norm,
+        titik: Math.max(1, parseInt(row.titik, 10) || 1),
+        banner: Math.max(0, parseInt(row.banner, 10) || 0)
+      });
+    });
+    const cleanSelectedDates = Array.from(dedupMap.values()).sort((a, b) =>
+      a.date.localeCompare(b.date)
+    );
+    const cleanDateStrings = cleanSelectedDates.map((d) => d.date);
+
+    // Hitung ringkasan titik, banner, hari, dan teks tanggalPromo
+    const computedMaxTitik =
+      cleanSelectedDates.length > 0
+        ? Math.max(...cleanSelectedDates.map((d) => d.titik))
+        : Math.max(1, parseInt(editForm.jumlahTitik, 10) || 1);
+    const computedMaxBanner =
+      cleanSelectedDates.length > 0
+        ? Math.max(...cleanSelectedDates.map((d) => d.banner))
+        : Math.max(0, parseInt(editForm.jumlahBanner, 10) || 0);
+    const hasAnyBanner =
+      cleanSelectedDates.some((d) => d.banner > 0) || computedMaxBanner > 0;
+    const generatedTanggalPromo =
+      cleanSelectedDates.length > 0
+        ? buildTanggalPromoText(cleanSelectedDates)
+        : editingPromo.tanggalPromo || 'tanggal ditentukan kemudian';
+
+    const numericTransfer = parseInt(String(editForm.jumlahTransfer || '').replace(/\D/g, ''), 10) || 0;
+
+    // Bangun payload update (aman: tidak pernah menyentuh buktiTransferUrl, status, pksDriveUrl, kruTicket)
+    const updatePayload = {
+      namaPerusahaan: editForm.namaPerusahaan,
+      namaPenandaTangan: editForm.namaPenandaTangan,
+      noHp: editForm.noHp,
+      namaProduk: editForm.namaProduk,
+      jumlahTitik: String(computedMaxTitik),
+      jumlahBanner: String(computedMaxBanner),
+      hasBanner: hasAnyBanner,
+      jumlahHari: String(cleanSelectedDates.length || parseInt(editingPromo.jumlahHari, 10) || 0),
+      selectedDates: cleanSelectedDates,
+      dates: cleanDateStrings,
+      tanggalPromo: generatedTanggalPromo,
+      jumlahTransfer: editForm.jumlahTransfer,
+      jumlahTransferNumeric: numericTransfer,
+      tanggalTransfer: editForm.tanggalTransfer,
+      updatedAt: new Date().toISOString()
+    };
+
+    // Jika promo sudah punya pecahan titik dengan daftar tanggal spesifik (alloc.dates),
+    // bersihkan tanggal yang sudah dihapus admin agar tidak nyangkut di peta 81 titik
+    if (Array.isArray(editingPromo.titikAllocations) && editingPromo.titikAllocations.length > 0 && cleanDateStrings.length > 0) {
+      const validSet = new Set(cleanDateStrings);
+      const hasAnyExplicitDates = editingPromo.titikAllocations.some(
+        (a) => Array.isArray(a?.dates) && a.dates.length > 0
+      );
+      if (hasAnyExplicitDates) {
+        updatePayload.titikAllocations = editingPromo.titikAllocations.map((a) => {
+          if (!Array.isArray(a?.dates) || a.dates.length === 0) return a;
+          const kept = a.dates.filter((d) => validSet.has(normalizeDateToYMD(d)));
+          return { ...a, dates: kept.length > 0 ? kept : cleanDateStrings };
+        });
+      }
+    }
+
     setIsSavingEdit(true);
     try {
       const docRef = doc(db, 'promoList', editingPromo.id);
-      await updateDoc(docRef, {
-        namaPerusahaan: editForm.namaPerusahaan,
-        namaPenandaTangan: editForm.namaPenandaTangan,
-        noHp: editForm.noHp,
-        namaProduk: editForm.namaProduk,
-        jumlahTitik: editForm.jumlahTitik,
-        jumlahBanner: editForm.jumlahBanner,
-        jumlahTransfer: editForm.jumlahTransfer,
-        tanggalTransfer: editForm.tanggalTransfer
-      });
+      await updateDoc(docRef, updatePayload);
+      if (selectedPromo && selectedPromo.id === editingPromo.id) {
+        setSelectedPromo((prev) => (prev ? { ...prev, ...updatePayload } : prev));
+      }
       setEditingPromo(null);
     } catch (err) {
       console.error("Gagal mengupdate data:", err);
@@ -919,10 +1172,18 @@ export default function PromoDashboard({ onNavigate }) {
       )}
 
       {/* Edit Promo Modal */}
-      {editingPromo && (
+      {editingPromo && (() => {
+        const totalTitikHari = editDates.reduce((s, r) => s + (parseInt(r.titik, 10) || 1), 0);
+        const totalBannerHari = editDates.reduce((s, r) => s + (parseInt(r.banner, 10) || 0), 0);
+        const estimatedTotal =
+          totalTitikHari * (Number(tarif.hargaTitik) || 0) +
+          totalBannerHari * (Number(tarif.hargaBanner) || 0);
+        const previewTanggalText = buildTanggalPromoText(editDates);
+
+        return (
         <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white p-6 rounded-3xl shadow-xl max-w-lg w-full animate-in fade-in zoom-in-95 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between mb-6">
+          <div className="bg-white p-5 sm:p-6 rounded-3xl shadow-xl max-w-2xl w-full animate-in fade-in zoom-in-95 max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between mb-5">
               <h3 className="text-xl font-bold text-emerald-950 flex items-center gap-2">
                 <Edit className="text-emerald-600" size={24} /> Edit Data Promo
               </h3>
@@ -932,25 +1193,28 @@ export default function PromoDashboard({ onNavigate }) {
             </div>
             
             <div className="space-y-4 mb-6">
-              <div>
-                <label className="block text-sm font-bold text-slate-700 mb-1">Nama Perusahaan (PT)</label>
-                <input 
-                  type="text" 
-                  value={editForm.namaPerusahaan} 
-                  onChange={(e) => setEditForm({...editForm, namaPerusahaan: e.target.value})}
-                  className="w-full border-2 border-slate-200 rounded-xl px-4 py-2 font-bold text-emerald-900 focus:border-emerald-500 focus:ring-0" 
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-bold text-slate-700 mb-1">Nama Perusahaan (PT)</label>
+                  <input 
+                    type="text" 
+                    value={editForm.namaPerusahaan} 
+                    onChange={(e) => setEditForm({...editForm, namaPerusahaan: e.target.value})}
+                    className="w-full border-2 border-slate-200 rounded-xl px-4 py-2 font-bold text-emerald-900 focus:border-emerald-500 focus:ring-0" 
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-bold text-slate-700 mb-1">Nama Produk</label>
+                  <input 
+                    type="text" 
+                    value={editForm.namaProduk} 
+                    onChange={(e) => setEditForm({...editForm, namaProduk: e.target.value})}
+                    className="w-full border-2 border-slate-200 rounded-xl px-4 py-2 font-bold text-emerald-900 focus:border-emerald-500 focus:ring-0" 
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block text-sm font-bold text-slate-700 mb-1">Nama Produk</label>
-                <input 
-                  type="text" 
-                  value={editForm.namaProduk} 
-                  onChange={(e) => setEditForm({...editForm, namaProduk: e.target.value})}
-                  className="w-full border-2 border-slate-200 rounded-xl px-4 py-2 font-bold text-emerald-900 focus:border-emerald-500 focus:ring-0" 
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-4">
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-sm font-bold text-slate-700 mb-1">Nama Pengaju / Penanggung Jawab</label>
                   <input 
@@ -972,26 +1236,238 @@ export default function PromoDashboard({ onNavigate }) {
                   />
                 </div>
               </div>
+
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-sm font-bold text-slate-700 mb-1">Jumlah Titik</label>
+                  <div className="flex items-center justify-between gap-1 mb-1">
+                    <label className="block text-sm font-bold text-slate-700">Jumlah Titik (Default)</label>
+                    {editDates.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleApplyGlobalTitikBannerToAllDates('titik')}
+                        className="text-[10px] font-extrabold text-emerald-700 hover:underline"
+                        title="Terapkan angka titik ini ke seluruh tanggal di bawah"
+                      >
+                        Samakan semua tgl
+                      </button>
+                    )}
+                  </div>
                   <input 
                     type="number" 
+                    min="1"
                     value={editForm.jumlahTitik} 
                     onChange={(e) => setEditForm({...editForm, jumlahTitik: e.target.value})}
                     className="w-full border-2 border-slate-200 rounded-xl px-4 py-2 font-bold text-emerald-900 focus:border-emerald-500 focus:ring-0" 
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-bold text-slate-700 mb-1">Jumlah Banner</label>
+                  <div className="flex items-center justify-between gap-1 mb-1">
+                    <label className="block text-sm font-bold text-slate-700">Jumlah Banner (Default)</label>
+                    {editDates.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleApplyGlobalTitikBannerToAllDates('banner')}
+                        className="text-[10px] font-extrabold text-emerald-700 hover:underline"
+                        title="Terapkan angka banner ini ke seluruh tanggal di bawah"
+                      >
+                        Samakan semua tgl
+                      </button>
+                    )}
+                  </div>
                   <input 
                     type="number" 
+                    min="0"
                     value={editForm.jumlahBanner} 
                     onChange={(e) => setEditForm({...editForm, jumlahBanner: e.target.value})}
                     className="w-full border-2 border-slate-200 rounded-xl px-4 py-2 font-bold text-emerald-900 focus:border-emerald-500 focus:ring-0" 
                   />
                 </div>
               </div>
+
+              {/* EDITOR TANGGAL KEGIATAN, TITIK & BANNER PER HARI */}
+              <div className="bg-emerald-50/60 border-2 border-emerald-200 rounded-2xl p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-black uppercase tracking-wider text-emerald-950 flex items-center gap-1.5">
+                      <CalendarIcon size={14} className="text-emerald-600" />
+                      Tanggal Kegiatan, Titik &amp; Banner ({editDates.length} Hari)
+                    </div>
+                    <p className="text-[11px] font-semibold text-emerald-700/80">
+                      Tambah, ubah, atau hapus tanggal kegiatan beserta jumlah titik &amp; banner per tanggal.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowAddRangeBox((v) => !v)}
+                      className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-[11px] font-extrabold flex items-center gap-1 transition-all"
+                    >
+                      <CalendarIcon size={12} /> + Rentang
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleAddSingleEditDate}
+                      className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold flex items-center gap-1 shadow-xs transition-all"
+                    >
+                      <Plus size={13} /> Tambah Tanggal
+                    </button>
+                  </div>
+                </div>
+
+                {/* Panel Tambah Rentang Tanggal Cepat */}
+                {showAddRangeBox && (
+                  <div className="bg-white border border-emerald-300 rounded-xl p-2.5 flex flex-wrap items-end gap-2">
+                    <div className="flex-1 min-w-[130px]">
+                      <label className="block text-[10px] font-bold text-slate-500 uppercase mb-0.5">Dari Tanggal</label>
+                      <input
+                        type="date"
+                        value={addRangeForm.startDate}
+                        onChange={(e) => setAddRangeForm((prev) => ({
+                          startDate: e.target.value,
+                          endDate: prev.endDate && prev.endDate >= e.target.value ? prev.endDate : e.target.value
+                        }))}
+                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-bold text-slate-800"
+                      />
+                    </div>
+                    <div className="flex-1 min-w-[130px]">
+                      <label className="block text-[10px] font-bold text-slate-500 uppercase mb-0.5">Sampai Tanggal</label>
+                      <input
+                        type="date"
+                        min={addRangeForm.startDate}
+                        value={addRangeForm.endDate}
+                        onChange={(e) => setAddRangeForm((prev) => ({ ...prev, endDate: e.target.value }))}
+                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-bold text-slate-800"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleAddRangeEditDates}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black"
+                    >
+                      Masukkan
+                    </button>
+                  </div>
+                )}
+
+                {/* Daftar Baris Tanggal */}
+                {editDates.length === 0 ? (
+                  <div className="bg-white border border-dashed border-emerald-300 rounded-xl p-4 text-center text-xs font-bold text-slate-500">
+                    Belum ada tanggal kegiatan. Klik <b>+ Tambah Tanggal</b> untuk menambahkan jadwal.
+                  </div>
+                ) : (
+                  <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                    <div className="grid grid-cols-12 gap-2 px-2 text-[10px] font-black uppercase text-slate-500">
+                      <span className="col-span-5">Tanggal Kegiatan</span>
+                      <span className="col-span-3 text-center">Titik</span>
+                      <span className="col-span-3 text-center">Banner</span>
+                      <span className="col-span-1 text-center">Hapus</span>
+                    </div>
+                    {editDates.map((row, idx) => (
+                      <div
+                        key={idx}
+                        className="grid grid-cols-12 gap-2 items-center bg-white border border-slate-200 rounded-xl px-2 py-1.5 shadow-2xs"
+                      >
+                        <div className="col-span-5 flex items-center gap-1.5 min-w-0">
+                          <span className="text-[10px] font-black text-slate-400 w-4 shrink-0">{idx + 1}.</span>
+                          <input
+                            type="date"
+                            value={row.date}
+                            onChange={(e) => handleUpdateEditDateRow(idx, 'date', e.target.value)}
+                            className="w-full px-2 py-1 border border-slate-200 rounded-lg text-xs font-bold text-slate-900 focus:border-emerald-500 outline-none"
+                          />
+                        </div>
+
+                        <div className="col-span-3 flex items-center justify-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateEditDateRow(idx, 'titik', Math.max(1, (parseInt(row.titik, 10) || 1) - 1))}
+                            className="w-6 h-6 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center shrink-0"
+                            title="Kurangi titik"
+                          >
+                            <Minus size={11} />
+                          </button>
+                          <input
+                            type="number"
+                            min="1"
+                            value={row.titik}
+                            onChange={(e) => handleUpdateEditDateRow(idx, 'titik', e.target.value)}
+                            className="w-10 text-center py-1 border border-slate-200 rounded-md text-xs font-black text-emerald-900 outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateEditDateRow(idx, 'titik', (parseInt(row.titik, 10) || 1) + 1)}
+                            className="w-6 h-6 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center shrink-0"
+                            title="Tambah titik"
+                          >
+                            <Plus size={11} />
+                          </button>
+                        </div>
+
+                        <div className="col-span-3 flex items-center justify-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateEditDateRow(idx, 'banner', Math.max(0, (parseInt(row.banner, 10) || 0) - 1))}
+                            className="w-6 h-6 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center shrink-0"
+                            title="Kurangi banner"
+                          >
+                            <Minus size={11} />
+                          </button>
+                          <input
+                            type="number"
+                            min="0"
+                            value={row.banner}
+                            onChange={(e) => handleUpdateEditDateRow(idx, 'banner', e.target.value)}
+                            className="w-10 text-center py-1 border border-slate-200 rounded-md text-xs font-black text-amber-900 outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateEditDateRow(idx, 'banner', (parseInt(row.banner, 10) || 0) + 1)}
+                            className="w-6 h-6 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center shrink-0"
+                            title="Tambah banner"
+                          >
+                            <Plus size={11} />
+                          </button>
+                        </div>
+
+                        <div className="col-span-1 flex justify-center">
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveEditDateRow(idx)}
+                            className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 hover:text-rose-700 transition-colors"
+                            title="Hapus tanggal ini"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Ringkasan Jadwal & Estimasi Tarif (Opsional) */}
+                {editDates.length > 0 && (
+                  <div className="bg-white border border-emerald-200 rounded-xl p-2.5 space-y-1.5 text-[11px]">
+                    <div className="font-bold text-slate-700">
+                      Preview Keterangan Jadwal:{' '}
+                      <span className="text-emerald-900 font-black">{previewTanggalText || '-'}</span>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
+                      <span className="font-bold text-slate-600">
+                        Total: <b>{editDates.length} Hari</b> &bull; <b>{totalTitikHari} Titik&times;Hari</b> &bull; <b>{totalBannerHari} Banner&times;Hari</b> (Est. <b className="text-emerald-700">{formatRupiah(estimatedTotal)}</b>)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setEditForm((prev) => ({ ...prev, jumlahTransfer: String(estimatedTotal) }))}
+                        className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-extrabold text-[10px] transition-all"
+                        title="Salin estimasi tarif ke kolom Nominal Transfer di bawah"
+                      >
+                        Pakai ke Nominal
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-sm font-bold text-slate-700 mb-1">Tgl Transfer</label>
@@ -1024,7 +1500,8 @@ export default function PromoDashboard({ onNavigate }) {
             </button>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Header */}
       <div className="bg-white px-4 lg:px-8 py-4 lg:py-5 border-b border-emerald-100 flex flex-col lg:flex-row items-start lg:items-center justify-between shadow-sm z-10 gap-4">
