@@ -13,7 +13,7 @@ import PromoMapView from './components/PromoMapView';
 import TitikPromoManager from './components/TitikPromoManager';
 import LaporanRekapView from './components/LaporanRekapView';
 import KartuKruManager from './components/KartuKruManager';
-import { isPromoOnDate, extractPromoDates, normalizeDateToYMD, generateDatesRange } from './utils/promoDateHelper';
+import { isPromoOnDate, extractPromoDates, normalizeDateToYMD, generateDatesRange, formatDatesSummary } from './utils/promoDateHelper';
 
 const PromoFieldMapper = lazy(() => import('./components/PromoFieldMapper'));
 
@@ -158,6 +158,7 @@ export default function PromoDashboard({ onNavigate }) {
   const [isLoading, setIsLoading] = useState(true);
   const [selectedDate, setSelectedDate] = useState(null);
   const [selectedPromo, setSelectedPromo] = useState(null);
+  const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState('promo'); // 'promo' or 'transfer'
   const [isGenerating, setIsGenerating] = useState(false);
   const [googleAccessToken, setGoogleAccessToken] = useState(null);
@@ -339,10 +340,48 @@ export default function PromoDashboard({ onNavigate }) {
   const firstDayOfMonth = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1).getDay();
   const blanks = Array(firstDayOfMonth).fill(null);
 
+  const matchesPromoSearch = (promo, rawQuery) => {
+    const q = String(rawQuery || '').trim().toLowerCase();
+    if (!q) return true;
+    const dates = extractPromoDates(promo);
+    const haystack = [
+      promo?.namaPerusahaan,
+      promo?.namaProduk,
+      promo?.namaPenandaTangan,
+      promo?.noHp,
+      promo?.tanggalPromo,
+      promo?.tanggalTransfer,
+      promo?.status,
+      promo?.jumlahTransfer,
+      dates.length > 0 ? formatDatesSummary(dates) : '',
+      dates.join(' ')
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return q.split(/\s+/).every((token) => haystack.includes(token));
+  };
+
+  const trimmedSearchQuery = searchQuery.trim();
+  const searchMatchedPromos = trimmedSearchQuery
+    ? promoList
+        .filter((promo) => matchesPromoSearch(promo, trimmedSearchQuery))
+        .sort((a, b) => {
+          const aDates = extractPromoDates(a);
+          const bDates = extractPromoDates(b);
+          const aKey = aDates[0] || a.tanggalTransfer || a.createdAt || '';
+          const bKey = bDates[0] || b.tanggalTransfer || b.createdAt || '';
+          return bKey.localeCompare(aKey);
+        })
+    : [];
+
   const getPromosForDate = (date) => {
     const targetDateStr = `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
     
     return promoList.filter(promo => {
+        if (trimmedSearchQuery && !matchesPromoSearch(promo, trimmedSearchQuery)) {
+            return false;
+        }
         if (viewMode === 'promo') {
             return isPromoOnDate(promo, targetDateStr);
         } else {
@@ -827,20 +866,53 @@ export default function PromoDashboard({ onNavigate }) {
   };
 
   const renderSidebar = () => {
-    if (!selectedPromo && !selectedDate) {
+    const isSearchActive = Boolean(trimmedSearchQuery) && !selectedDate && !selectedPromo;
+
+    if (!isSearchActive && !selectedPromo && !selectedDate) {
       return (
         <div className="bg-white/50 backdrop-blur-sm rounded-3xl border border-emerald-100 flex flex-col items-center justify-center h-full text-center p-8">
           <div className="w-20 h-20 bg-emerald-50 text-emerald-300 rounded-full flex items-center justify-center mb-4">
             <Info size={40} />
           </div>
           <h3 className="text-lg font-bold text-emerald-900 mb-2">Pilih Jadwal</h3>
-          <p className="text-sm font-semibold text-emerald-700/60">Klik pada tanggal kalender yang memiliki indikator promo untuk melihat detail dan mencetak surat perjanjian.</p>
+          <p className="text-sm font-semibold text-emerald-700/60">Klik pada tanggal kalender yang memiliki indikator promo atau gunakan kolom pencarian untuk mencari inputan promo.</p>
         </div>
       );
     }
 
-    const promosToDisplay = selectedDate ? getPromosForDate(selectedDate) : [selectedPromo];
-    if (!promosToDisplay || promosToDisplay.length === 0) return null;
+    const liveSelectedPromo = selectedPromo
+      ? promoList.find((x) => x.id === selectedPromo.id) || selectedPromo
+      : null;
+
+    const promosToDisplay = selectedDate
+      ? getPromosForDate(selectedDate)
+      : liveSelectedPromo
+      ? [liveSelectedPromo]
+      : searchMatchedPromos;
+
+    if (!promosToDisplay || promosToDisplay.length === 0) {
+      if (isSearchActive) {
+        return (
+          <div className="bg-white rounded-3xl shadow-lg border border-emerald-100 flex flex-col items-center justify-center h-full text-center p-8">
+            <div className="w-16 h-16 bg-slate-100 text-slate-400 rounded-full flex items-center justify-center mb-4">
+              <Search size={30} />
+            </div>
+            <h3 className="text-base font-black text-slate-800 mb-1">Promo Tidak Ditemukan</h3>
+            <p className="text-xs font-semibold text-slate-500 mb-4">
+              Tidak ada data promo yang cocok dengan kata kunci &ldquo;{trimmedSearchQuery}&rdquo;.
+            </p>
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              className="px-4 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-bold transition-all"
+            >
+              Reset Pencarian
+            </button>
+          </div>
+        );
+      }
+      return null;
+    }
 
     const totalPT = promosToDisplay.length;
     const totalTitik = promosToDisplay.reduce((sum, p) => sum + (parseInt(p?.jumlahTitik) || 1), 0);
@@ -851,23 +923,41 @@ export default function PromoDashboard({ onNavigate }) {
         <div className="p-6 bg-emerald-50/50 border-b border-emerald-100 flex items-start justify-between">
           <div>
             <div className="text-[10px] font-black px-2.5 py-1 rounded-full uppercase tracking-wider inline-block mb-3 bg-emerald-200 text-emerald-800">
-              {selectedDate ? (viewMode === 'transfer' ? `Jadwal Transfer: ${selectedDate.getDate()} ${monthNames[selectedDate.getMonth()]} ${selectedDate.getFullYear()}` : `${selectedDate.getDate()} ${monthNames[selectedDate.getMonth()]} ${selectedDate.getFullYear()}`) : 'Promo > 20 Hari'}
+              {selectedDate
+                ? (viewMode === 'transfer'
+                    ? `Jadwal Transfer: ${selectedDate.getDate()} ${monthNames[selectedDate.getMonth()]} ${selectedDate.getFullYear()}`
+                    : `${selectedDate.getDate()} ${monthNames[selectedDate.getMonth()]} ${selectedDate.getFullYear()}`)
+                : isSearchActive
+                ? `Hasil Pencarian: "${trimmedSearchQuery}"`
+                : 'Detail Promo'}
             </div>
             <h2 className="text-xl font-black text-emerald-950">
-              {viewMode === 'promo' ? `Total ${totalPT} Mitra` : `Transfer: ${totalPT} Mitra`}
+              {isSearchActive
+                ? `Ditemukan ${totalPT} Promo`
+                : viewMode === 'promo'
+                ? `Total ${totalPT} Mitra`
+                : `Transfer: ${totalPT} Mitra`}
             </h2>
-            {viewMode === 'promo' && (
+            {(viewMode === 'promo' || isSearchActive) && (
               <p className="text-sm font-semibold text-emerald-700">Total: {totalTitik} Titik, {totalBanner} Banner</p>
             )}
           </div>
-          <button onClick={() => { setSelectedPromo(null); setSelectedDate(null); }} className="p-2 text-slate-400 hover:text-rose-500 hover:bg-rose-50 rounded-xl transition-all">
+          <button
+            onClick={() => {
+              setSelectedPromo(null);
+              setSelectedDate(null);
+              if (isSearchActive) setSearchQuery('');
+            }}
+            className="p-2 text-slate-400 hover:text-rose-500 hover:bg-rose-50 rounded-xl transition-all"
+            title={isSearchActive ? 'Bersihkan pencarian' : 'Tutup detail'}
+          >
             <X size={20} />
           </button>
         </div>
         
         <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-slate-50/50">
           {promosToDisplay.map((p, idx) => (
-            <div key={idx} className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm hover:shadow-md transition-all">
+            <div key={p.id || idx} className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm hover:shadow-md transition-all">
               <div className="flex justify-between items-start mb-3">
                 <div>
                   <h3 className="font-black text-emerald-950 text-lg">{p?.namaPerusahaan || '-'}</h3>
@@ -877,6 +967,42 @@ export default function PromoDashboard({ onNavigate }) {
                   {p?.status || 'Belum Verifikasi'}
                 </span>
               </div>
+
+              {(isSearchActive || (!selectedDate && liveSelectedPromo)) && (() => {
+                const pDates = extractPromoDates(p);
+                const firstDateStr = pDates[0] || p?.tanggalTransfer || '';
+                return (
+                  <div className="mb-3 bg-emerald-50/70 border border-emerald-200 rounded-xl p-2.5 flex items-center justify-between gap-2">
+                    <div className="min-w-0 text-xs">
+                      <span className="block text-[10px] font-black uppercase text-emerald-700">Jadwal Pelaksanaan</span>
+                      <span className="font-bold text-slate-800 break-words">
+                        {pDates.length > 0 ? formatDatesSummary(pDates) : (p?.tanggalPromo || '-')}
+                      </span>
+                      {p?.tanggalTransfer && (
+                        <span className="block text-[10px] font-semibold text-slate-500 mt-0.5">
+                          Tgl Transfer: {p.tanggalTransfer}
+                        </span>
+                      )}
+                    </div>
+                    {firstDateStr && /^\d{4}-\d{2}-\d{2}$/.test(firstDateStr) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const [y, m, d] = firstDateStr.split('-').map(Number);
+                          const targetDt = new Date(y, m - 1, d);
+                          setCurrentDate(new Date(y, m - 1, 1));
+                          setSelectedDate(targetDt);
+                          setSelectedPromo(null);
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-black shrink-0 transition-all"
+                        title="Lihat tanggal promo ini di kalender"
+                      >
+                        Ke Kalender
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="grid grid-cols-2 gap-2 mb-4">
                 <div className="bg-slate-50 p-2 rounded-lg">
@@ -1670,6 +1796,42 @@ export default function PromoDashboard({ onNavigate }) {
                   <button onClick={nextMonth} className="p-2 bg-slate-50 text-slate-600 hover:bg-emerald-50 hover:text-emerald-600 rounded-xl transition-all">
                     <ChevronRight size={20} />
                   </button>
+                </div>
+              </div>
+
+              {/* Kolom Pencarian Inputan Promo */}
+              <div className="mb-4 flex items-center gap-2">
+                <div className="relative flex-1">
+                  <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-emerald-600 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSearchQuery(val);
+                      if (val.trim()) {
+                        setSelectedDate(null);
+                        setSelectedPromo(null);
+                      }
+                    }}
+                    placeholder="Cari inputan promo (nama PT/CV, produk, pengaju, no HP, tanggal)..."
+                    className="w-full pl-10 pr-24 py-2.5 text-xs sm:text-sm font-semibold bg-slate-50 focus:bg-white border-2 border-emerald-100 focus:border-emerald-500 rounded-2xl outline-none text-slate-800 placeholder:text-slate-400 transition-all"
+                  />
+                  {trimmedSearchQuery && (
+                    <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
+                      <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                        {searchMatchedPromos.length} hasil
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                        title="Hapus pencarian"
+                      >
+                        <X size={15} />
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
 
