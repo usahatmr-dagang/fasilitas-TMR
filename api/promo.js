@@ -209,7 +209,7 @@ function transformPromoDoc(doc, baseOrigin) {
             tanggalTransfer: tTgl,
             bukti_transfer: tBuktiUrl,
             buktiTransferUrl: tBuktiUrl,
-            buktiTransferDocUrl: tBuktiUrl,
+            buktiTransferDocUrl: t.buktiDocUrl || tBuktiUrl,
             status_pembayaran: t.status || d.status || 'Terverifikasi',
             keterangan: t.keterangan || jenisLabel
         });
