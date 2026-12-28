@@ -1037,8 +1037,8 @@ export default function PromoDashboard({ onNavigate }) {
     }
   };
 
-  // Helper: Bangun HTML Dokumen Bukti Transfer Tambahan Promo (1 halaman rapi, rata titik dua)
-  const buildBuktiTambahanDocHtml = (promo, item, base64data, forPrint = false) => {
+  // Helper: Bangun HTML Dokumen Bukti Transfer Tambahan Promo untuk Google Docs (bersih tanpa border)
+  const buildBuktiTambahanDocHtml = (promo, item, base64data) => {
     const esc = (s = '') =>
       String(s)
         .replace(/&/g, '&amp;')
@@ -1052,76 +1052,6 @@ export default function PromoDashboard({ onNavigate }) {
     const jenisLengkap = `${item.jenis || 'Tambahan Promo'}${qtyInfo}`;
     const nominalText = formatRupiah(item.nominal || 0);
 
-    if (forPrint) {
-      return `<!DOCTYPE html>
-<html lang="id">
-<head>
-  <meta charset="UTF-8" />
-  <title>Bukti Transfer Tambahan - ${esc(promo.namaPerusahaan || 'TMR')}</title>
-  <style>
-    @page { size: A4 portrait; margin: 1.5cm 1.5cm 1.2cm 1.5cm; }
-    * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
-    html, body { margin: 0; padding: 0; font-family: Arial, Helvetica, sans-serif; color: #111827; background: #f3f4f6; }
-    .bar { max-width: 780px; margin: 12px auto; display: flex; justify-content: flex-end; gap: 8px; }
-    .btn { background: #059669; color: #fff; border: none; padding: 9px 18px; border-radius: 8px; font-weight: 800; cursor: pointer; font-size: 13px; }
-    .page {
-      width: 210mm; min-height: 297mm; margin: 0 auto 20px auto; background: #ffffff;
-      padding: 1.5cm 1.5cm 1.2cm 1.5cm; box-shadow: 0 4px 20px rgba(0,0,0,0.12);
-      display: flex; flex-direction: column;
-    }
-    .hdr { text-align: center; border-bottom: 2px solid #059669; padding-bottom: 8px; margin-bottom: 12px; }
-    .hdr h2 { margin: 0 0 2px 0; font-size: 16pt; color: #064e3b; letter-spacing: 0.5px; }
-    .hdr h3 { margin: 0; font-size: 11.5pt; color: #059669; letter-spacing: 1.8px; }
-    .meta { width: 100%; border-collapse: collapse; margin-bottom: 12px; font-size: 11pt; }
-    .meta td { padding: 3px 2px; vertical-align: top; }
-    .meta td.lbl { width: 175px; font-weight: 700; color: #1f2937; white-space: nowrap; }
-    .meta td.sep { width: 14px; font-weight: 700; text-align: center; }
-    .meta td.val { font-weight: 600; color: #111827; }
-    .img-wrap {
-      flex: 1; border: 1.5px dashed #059669; border-radius: 8px; padding: 8px;
-      display: flex; align-items: center; justify-content: center; overflow: hidden;
-      min-height: 140mm; max-height: 192mm;
-    }
-    .img-wrap img {
-      max-width: 100%; max-height: 186mm; width: auto; height: auto; object-fit: contain;
-      filter: contrast(1.08) brightness(1.01);
-    }
-    @media print {
-      html, body { background: #ffffff; }
-      .bar { display: none !important; }
-      .page { width: 100%; min-height: auto; height: 268mm; margin: 0; padding: 0; box-shadow: none; }
-      .img-wrap { max-height: 195mm; }
-      .img-wrap img { max-height: 190mm; }
-    }
-  </style>
-</head>
-<body>
-  <div class="bar">
-    <button class="btn" onclick="window.print()">🖨️ Cetak / Simpan PDF (1 Halaman)</button>
-  </div>
-  <div class="page">
-    <div class="hdr">
-      <h2>TAMAN MARGASATWA RAGUNAN</h2>
-      <h3>BUKTI TRANSFER TAMBAHAN PROMO</h3>
-    </div>
-    <table class="meta">
-      <tr><td class="lbl">Nama Perusahaan</td><td class="sep">:</td><td class="val">${esc(promo.namaPerusahaan || '-')}</td></tr>
-      <tr><td class="lbl">Jenis Produk</td><td class="sep">:</td><td class="val">${esc(promo.namaProduk || '-')}</td></tr>
-      <tr><td class="lbl">Jenis Tambahan</td><td class="sep">:</td><td class="val"><b>${esc(jenisLengkap)}</b></td></tr>
-      <tr><td class="lbl">Tanggal Pelaksanaan</td><td class="sep">:</td><td class="val">${esc(promo.tanggalPromo || '-')}</td></tr>
-      <tr><td class="lbl">Tanggal Transfer</td><td class="sep">:</td><td class="val">${esc(item.tanggalTransfer || '-')}</td></tr>
-      <tr><td class="lbl">Nominal Transfer</td><td class="sep">:</td><td class="val"><b>${esc(nominalText)}</b></td></tr>
-      ${item.keterangan ? `<tr><td class="lbl">Keterangan</td><td class="sep">:</td><td class="val">${esc(item.keterangan)}</td></tr>` : ''}
-    </table>
-    <div class="img-wrap">
-      ${base64data ? `<img src="${base64data}" alt="Bukti Transfer Tambahan" />` : `<div style="color:#6b7280;font-weight:700;">Tidak ada lampiran gambar bukti transfer.</div>`}
-    </div>
-  </div>
-</body>
-</html>`;
-    }
-
-    // Format HTML untuk Google Docs (auto-convert di Google Drive, identik gaya dengan Bukti Transfer utama)
     return `<!DOCTYPE html>
 <html>
 <head>
@@ -1131,51 +1061,23 @@ export default function PromoDashboard({ onNavigate }) {
 <body style="font-family: Arial, sans-serif; color: #111827;">
   <div style="text-align: center;">
     <h2 style="color: #064e3b; margin: 0 0 4px 0;">TAMAN MARGASATWA RAGUNAN</h2>
-    <h3 style="color: #059669; letter-spacing: 2px; margin: 0 0 8px 0;">BUKTI TRANSFER TAMBAHAN PROMO</h3>
+    <h3 style="color: #059669; letter-spacing: 2px; margin: 0 0 10px 0;">BUKTI TRANSFER TAMBAHAN PROMO</h3>
     <hr style="border: 1px solid #059669;" />
-    <table style="width: 100%; border-collapse: collapse; text-align: left; margin: 14px 0; font-size: 12pt;">
-      <tr><td style="width: 190px; padding: 3px 0; font-weight: bold;">Nama Perusahaan</td><td style="width: 14px;">:</td><td>${esc(promo.namaPerusahaan || '-')}</td></tr>
-      <tr><td style="padding: 3px 0; font-weight: bold;">Jenis Produk</td><td>:</td><td>${esc(promo.namaProduk || '-')}</td></tr>
-      <tr><td style="padding: 3px 0; font-weight: bold;">Jenis Tambahan</td><td>:</td><td><b>${esc(jenisLengkap)}</b></td></tr>
-      <tr><td style="padding: 3px 0; font-weight: bold;">Tanggal Pelaksanaan</td><td>:</td><td>${esc(promo.tanggalPromo || '-')}</td></tr>
-      <tr><td style="padding: 3px 0; font-weight: bold;">Tanggal Transfer</td><td>:</td><td>${esc(item.tanggalTransfer || '-')}</td></tr>
-      <tr><td style="padding: 3px 0; font-weight: bold;">Nominal Transfer</td><td>:</td><td><b>${esc(nominalText)}</b></td></tr>
-      ${item.keterangan ? `<tr><td style="padding: 3px 0; font-weight: bold;">Keterangan</td><td>:</td><td>${esc(item.keterangan)}</td></tr>` : ''}
-    </table>
-    <div style="border: 2px dashed #059669; padding: 8px; text-align: center;">
-      ${base64data ? `<img src="${base64data}" alt="Bukti Transfer Tambahan" style="max-width: 100%; max-height: 620px; object-fit: contain;" />` : `<p style="color: #6b7280;">Belum ada lampiran gambar bukti transfer.</p>`}
+    <div style="text-align: left; margin: 16px 0; font-size: 12pt; line-height: 1.5;">
+      <p style="margin: 3px 0;"><b>Nama Perusahaan:</b> ${esc(promo.namaPerusahaan || '-')}</p>
+      <p style="margin: 3px 0;"><b>Jenis Produk:</b> ${esc(promo.namaProduk || '-')}</p>
+      <p style="margin: 3px 0;"><b>Jenis Tambahan:</b> ${esc(jenisLengkap)}</p>
+      <p style="margin: 3px 0;"><b>Tanggal Pelaksanaan:</b> ${esc(promo.tanggalPromo || '-')}</p>
+      <p style="margin: 3px 0;"><b>Tanggal Transfer:</b> ${esc(item.tanggalTransfer || '-')}</p>
+      <p style="margin: 3px 0;"><b>Nominal Transfer:</b> ${esc(nominalText)}</p>
+      ${item.keterangan ? `<p style="margin: 3px 0;"><b>Keterangan:</b> ${esc(item.keterangan)}</p>` : ''}
+    </div>
+    <div style="padding: 8px 0; text-align: center;">
+      ${base64data ? `<img src="${base64data}" alt="Bukti Transfer Tambahan" style="max-width: 100%; max-height: 680px; object-fit: contain;" />` : `<p style="color: #6b7280;">Belum ada lampiran gambar bukti transfer.</p>`}
     </div>
   </div>
 </body>
 </html>`;
-  };
-
-  // Cetak / Simpan PDF 1 Halaman Bukti Transfer Tambahan (langsung tanpa perlu login Google Drive)
-  const handlePrintBuktiTambahan = async (promo, item) => {
-    setGeneratingTambahanDocId(item.id);
-    try {
-      let base64data = '';
-      if (item.hasBukti) {
-        const snap = await getDoc(doc(db, 'promoTambahanBukti', `${promo.id}_${item.id}`));
-        if (snap.exists() && snap.data()?.buktiUrl) {
-          base64data = snap.data().buktiUrl;
-        }
-      }
-      const html = buildBuktiTambahanDocHtml(promo, item, base64data, true);
-      const w = window.open('', '_blank', 'width=900,height=820');
-      if (!w) {
-        alert('Pop-up diblokir browser. Izinkan pop-up untuk mencetak Dokumen Bukti Transfer Tambahan.');
-        return;
-      }
-      w.document.open();
-      w.document.write(html);
-      w.document.close();
-    } catch (err) {
-      console.error('Gagal cetak dokumen bukti tambahan:', err);
-      alert('Gagal membuka dokumen cetak bukti transfer tambahan.');
-    } finally {
-      setGeneratingTambahanDocId(null);
-    }
   };
 
   // Buat & Simpan Google Doc Bukti Transfer Tambahan ke Google Drive
@@ -1194,7 +1096,7 @@ export default function PromoDashboard({ onNavigate }) {
         return;
       }
 
-      const htmlContent = buildBuktiTambahanDocHtml(promo, item, base64data, false);
+      const htmlContent = buildBuktiTambahanDocHtml(promo, item, base64data);
       const htmlBlob = new Blob([htmlContent], { type: 'text/html' });
 
       const safeName = (promo.namaPerusahaan || 'TMR').replace(/[^a-zA-Z0-9]/g, '_');
@@ -1525,27 +1427,17 @@ export default function PromoDashboard({ onNavigate }) {
                             </button>
                           </div>
 
-                          {/* Tombol Dokumen Bukti Transfer Tambahan (Cetak 1 Hal + Google Doc) */}
+                          {/* Tombol Dokumen Bukti Transfer Tambahan (Simpan & Buka di Google Drive) */}
                           <div className="flex flex-wrap items-center justify-end gap-1">
-                            <button
-                              type="button"
-                              onClick={() => handlePrintBuktiTambahan(p, item)}
-                              disabled={generatingTambahanDocId === item.id}
-                              className="px-2 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black flex items-center gap-1 transition-all"
-                              title="Cetak / Simpan PDF Dokumen Bukti Transfer Tambahan (1 Halaman)"
-                            >
-                              {generatingTambahanDocId === item.id ? <Loader2 size={10} className="animate-spin" /> : <Download size={10} />}
-                              Cetak Doc
-                            </button>
                             {item.buktiDocUrl ? (
                               <>
                                 <button
                                   type="button"
                                   onClick={() => window.open(item.buktiDocUrl, '_blank')}
                                   className="px-2 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-black transition-all"
-                                  title="Buka Google Doc Bukti Transfer Tambahan"
+                                  title="Buka Google Doc Bukti Transfer Tambahan di Google Drive"
                                 >
-                                  Buka GDoc
+                                  Buka Doc Bukti
                                 </button>
                                 <button
                                   type="button"
@@ -1554,7 +1446,7 @@ export default function PromoDashboard({ onNavigate }) {
                                   className="px-1.5 py-1 rounded-md bg-white border border-emerald-600 text-emerald-700 hover:bg-emerald-50 text-[10px] font-black transition-all"
                                   title="Buat ulang Google Doc Bukti Transfer Tambahan"
                                 >
-                                  Ulang
+                                  {generatingTambahanDocId === item.id ? <Loader2 size={10} className="animate-spin" /> : 'Ulang'}
                                 </button>
                               </>
                             ) : item.hasBukti ? (
@@ -1563,9 +1455,10 @@ export default function PromoDashboard({ onNavigate }) {
                                 onClick={() => handleGenerateDocBuktiTambahan(p, item)}
                                 disabled={generatingTambahanDocId === item.id}
                                 className="px-2 py-1 rounded-md bg-white border border-emerald-600 text-emerald-700 hover:bg-emerald-50 text-[10px] font-black flex items-center gap-1 transition-all"
-                                title="Buat & Simpan Google Doc Bukti Transfer Tambahan ke Drive"
+                                title="Buat & Simpan Google Doc Bukti Transfer Tambahan ke Google Drive"
                               >
-                                <Download size={10} /> GDoc
+                                {generatingTambahanDocId === item.id ? <Loader2 size={10} className="animate-spin" /> : <Download size={10} />}
+                                Buat Doc Bukti
                               </button>
                             ) : null}
                           </div>
