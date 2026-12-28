@@ -9,6 +9,7 @@ import PizZip from 'pizzip';
 import Docxtemplater from 'docxtemplater';
 import { saveAs } from 'file-saver';
 import { openKwitansiPrintWindow } from './utils/kwitansiHelper';
+import { prepareReceiptImageForDoc, buildBuktiTransferDocxBlob } from './utils/buktiTransferDocHelper';
 import PromoMapView from './components/PromoMapView';
 import TitikPromoManager from './components/TitikPromoManager';
 import LaporanRekapView from './components/LaporanRekapView';
@@ -604,50 +605,47 @@ export default function PromoDashboard({ onNavigate }) {
     
     setIsGenerating(true);
     try {
-      // 1. Fetch image and convert to base64 to ensure Google Docs can embed it
-      const response = await fetch(p.buktiTransferUrl);
-      const blob = await response.blob();
-      const reader = new FileReader();
-      const base64data = await new Promise((resolve) => {
-         reader.onloadend = () => resolve(reader.result);
-         reader.readAsDataURL(blob);
+      // 1. Ambil gambar & konversi ke DataURL jika bukan base64
+      let base64data = p.buktiTransferUrl;
+      if (base64data && !base64data.startsWith('data:')) {
+        const response = await fetch(base64data);
+        const blob = await response.blob();
+        const reader = new FileReader();
+        base64data = await new Promise((resolve) => {
+          reader.onloadend = () => resolve(reader.result);
+          reader.readAsDataURL(blob);
+        });
+      }
+
+      const nominalNumeric = p.jumlahTransferNumeric || parseInt(String(p.jumlahTransfer || '').replace(/\D/g, ''), 10) || 0;
+      const nominalFormatted = nominalNumeric > 0 ? formatRupiah(nominalNumeric) : `Rp ${p.jumlahTransfer || 0}`;
+      const detailRows = [
+        { label: 'Nama Perusahaan', value: p.namaPerusahaan || '-' },
+        { label: 'Jenis Produk', value: p.namaProduk || '-' },
+        { label: 'Tanggal Pelaksanaan', value: p.tanggalPromo || '-' },
+        { label: 'Tanggal Transfer', value: p.tanggalTransfer || '-' },
+        { label: 'Nominal Transfer', value: nominalFormatted }
+      ];
+
+      // Kurangi sedikit tinggi maksimal gambar jika teks Tanggal Pelaksanaan sangat panjang (multi-baris) agar tetap pas 1 halaman
+      const extraLines = Math.max(0, Math.ceil((p.tanggalPromo || '').length / 55) - 1);
+      const maxDisplayH = Math.max(510, 595 - extraLines * 22);
+
+      // 2. Pertajam & cerahkan teks bukti transfer + hitung ukuran proporsional maksimal 1 halaman
+      const enhancedImg = await prepareReceiptImageForDoc(base64data, { maxDisplayW: 600, maxDisplayH });
+
+      // 3. Bangun file DOCX native (margin atas 1.5 cm, rata titik dua tanpa border, pas 1 halaman)
+      const docxBlob = buildBuktiTransferDocxBlob({
+        titleText: 'BUKTI TRANSFER PROMO',
+        detailRows,
+        enhancedImg
       });
 
-      // 2. Buat dokumen HTML sederhana
-      const htmlContent = `
-        <!DOCTYPE html>
-        <html>
-        <head>
-          <title>Bukti Transfer - ${p.namaPerusahaan}</title>
-        </head>
-        <body>
-          <div style="text-align: center; font-family: Arial, sans-serif;">
-            <h2 style="color: #064e3b; margin-bottom: 5px;">TAMAN MARGASATWA RAGUNAN</h2>
-            <h3 style="color: #059669; letter-spacing: 2px; margin-top: 0;">BUKTI TRANSFER PROMO</h3>
-            <hr style="border: 1px solid #059669;" />
-            <div style="text-align: left; margin: 20px 0; font-size: 14pt;">
-              <p><b>Nama Perusahaan:</b> ${p.namaPerusahaan}</p>
-              <p><b>Jenis Produk:</b> ${p.namaProduk}</p>
-              <p><b>Tanggal Pelaksanaan:</b> ${p.tanggalPromo}</p>
-              <p><b>Tanggal Transfer:</b> ${p.tanggalTransfer || '-'}</p>
-              <p><b>Nominal Transfer:</b> Rp ${p.jumlahTransfer}</p>
-            </div>
-            <div style="border: 2px dashed #059669; padding: 10px;">
-              <img src="${base64data}" alt="Bukti Transfer" style="max-width: 100%; max-height: 800px; object-fit: contain;" />
-            </div>
-          </div>
-        </body>
-        </html>
-      `;
-
-      // 3. Convert to Blob (HTML format)
-      const htmlBlob = new Blob([htmlContent], { type: 'text/html' });
-      
       const safeName = (p.namaPerusahaan || 'TMR').replace(/[^a-zA-Z0-9]/g, '_');
       const finalFileName = `Bukti_Transfer_${safeName}`;
       
       // 4. Upload ke Google Drive (otomatis diconvert ke Google Doc)
-      const docUrl = await uploadToGoogleDrive(htmlBlob, finalFileName, p.id, 'buktiTransferDocUrl');
+      const docUrl = await uploadToGoogleDrive(docxBlob, finalFileName, p.id, 'buktiTransferDocUrl');
       
       // Buka link
       window.open(docUrl, '_blank');
@@ -1037,50 +1035,7 @@ export default function PromoDashboard({ onNavigate }) {
     }
   };
 
-  // Helper: Bangun HTML Dokumen Bukti Transfer Tambahan Promo untuk Google Docs (bersih tanpa border)
-  const buildBuktiTambahanDocHtml = (promo, item, base64data) => {
-    const esc = (s = '') =>
-      String(s)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
-    const qtyInfo =
-      Number(item.jumlahItem) > 0
-        ? ` (${item.jumlahItem} unit × ${item.jumlahHari || 1} hari)`
-        : '';
-    const jenisLengkap = `${item.jenis || 'Tambahan Promo'}${qtyInfo}`;
-    const nominalText = formatRupiah(item.nominal || 0);
-
-    return `<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="UTF-8" />
-  <title>Bukti Transfer Tambahan - ${esc(promo.namaPerusahaan || 'TMR')}</title>
-</head>
-<body style="font-family: Arial, sans-serif; color: #111827;">
-  <div style="text-align: center;">
-    <h2 style="color: #064e3b; margin: 0 0 4px 0;">TAMAN MARGASATWA RAGUNAN</h2>
-    <h3 style="color: #059669; letter-spacing: 2px; margin: 0 0 10px 0;">BUKTI TRANSFER TAMBAHAN PROMO</h3>
-    <hr style="border: 1px solid #059669;" />
-    <div style="text-align: left; margin: 16px 0; font-size: 12pt; line-height: 1.5;">
-      <p style="margin: 3px 0;"><b>Nama Perusahaan:</b> ${esc(promo.namaPerusahaan || '-')}</p>
-      <p style="margin: 3px 0;"><b>Jenis Produk:</b> ${esc(promo.namaProduk || '-')}</p>
-      <p style="margin: 3px 0;"><b>Jenis Tambahan:</b> ${esc(jenisLengkap)}</p>
-      <p style="margin: 3px 0;"><b>Tanggal Pelaksanaan:</b> ${esc(promo.tanggalPromo || '-')}</p>
-      <p style="margin: 3px 0;"><b>Tanggal Transfer:</b> ${esc(item.tanggalTransfer || '-')}</p>
-      <p style="margin: 3px 0;"><b>Nominal Transfer:</b> ${esc(nominalText)}</p>
-      ${item.keterangan ? `<p style="margin: 3px 0;"><b>Keterangan:</b> ${esc(item.keterangan)}</p>` : ''}
-    </div>
-    <div style="padding: 8px 0; text-align: center;">
-      ${base64data ? `<img src="${base64data}" alt="Bukti Transfer Tambahan" style="max-width: 100%; max-height: 680px; object-fit: contain;" />` : `<p style="color: #6b7280;">Belum ada lampiran gambar bukti transfer.</p>`}
-    </div>
-  </div>
-</body>
-</html>`;
-  };
-
-  // Buat & Simpan Google Doc Bukti Transfer Tambahan ke Google Drive
+  // Buat & Simpan Google Doc Bukti Transfer Tambahan ke Google Drive (format DOCX native pas 1 halaman + gambar dipertajam/dicerahkan seperti Fasilitas)
   const handleGenerateDocBuktiTambahan = async (promo, item) => {
     setGeneratingTambahanDocId(item.id);
     try {
@@ -1096,15 +1051,41 @@ export default function PromoDashboard({ onNavigate }) {
         return;
       }
 
-      const htmlContent = buildBuktiTambahanDocHtml(promo, item, base64data);
-      const htmlBlob = new Blob([htmlContent], { type: 'text/html' });
+      const qtyInfo =
+        Number(item.jumlahItem) > 0
+          ? ` (${item.jumlahItem} unit × ${item.jumlahHari || 1} hari)`
+          : '';
+      const jenisLengkap = `${item.jenis || 'Tambahan Promo'}${qtyInfo}`;
+      const detailRows = [
+        { label: 'Nama Perusahaan', value: promo.namaPerusahaan || '-' },
+        { label: 'Jenis Produk', value: promo.namaProduk || '-' },
+        { label: 'Jenis Tambahan', value: jenisLengkap },
+        { label: 'Tanggal Pelaksanaan', value: promo.tanggalPromo || '-' },
+        { label: 'Tanggal Transfer', value: item.tanggalTransfer || '-' },
+        { label: 'Nominal Transfer', value: formatRupiah(item.nominal || 0) }
+      ];
+      if (item.keterangan) {
+        detailRows.push({ label: 'Keterangan', value: item.keterangan });
+      }
+
+      // Sesuaikan tinggi maksimal gambar berdasarkan jumlah baris detail agar 100% pas 1 halaman tanpa tumpah ke halaman 2
+      const extraRowPenalty = Math.max(0, detailRows.length - 6) * 24;
+      const longDatePenalty = Math.max(0, Math.ceil((promo.tanggalPromo || '').length / 55) - 1) * 22;
+      const maxDisplayH = Math.max(485, 575 - extraRowPenalty - longDatePenalty);
+
+      const enhancedImg = await prepareReceiptImageForDoc(base64data, { maxDisplayW: 600, maxDisplayH });
+      const docxBlob = buildBuktiTransferDocxBlob({
+        titleText: 'BUKTI TRANSFER TAMBAHAN PROMO',
+        detailRows,
+        enhancedImg
+      });
 
       const safeName = (promo.namaPerusahaan || 'TMR').replace(/[^a-zA-Z0-9]/g, '_');
       const safeJenis = (item.jenis || 'Tambahan').replace(/[^a-zA-Z0-9]/g, '_');
       const finalFileName = `Bukti_Transfer_${safeJenis}_${safeName}`;
 
       // Upload ke Google Drive (otomatis convert ke Google Docs)
-      const docUrl = await uploadToGoogleDrive(htmlBlob, finalFileName, null, null);
+      const docUrl = await uploadToGoogleDrive(docxBlob, finalFileName, null, null);
 
       // Simpan link buktiDocUrl pada item tambahan terkait di promoList
       const existingList = Array.isArray(promo.tambahanList) ? promo.tambahanList : [];
