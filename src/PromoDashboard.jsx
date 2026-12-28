@@ -1,5 +1,5 @@
 import React, { useState, useEffect, lazy, Suspense } from 'react';
-import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, CheckCircle2, Download, Search, X, Loader2, Info, Settings, Save, ArrowLeft, Trash2, Edit, Lock, MapPin, Phone, Layers, FileSpreadsheet, BadgeCheck, Crosshair, Plus, Minus } from 'lucide-react';
+import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, CheckCircle2, Download, Search, X, Loader2, Info, Settings, Save, ArrowLeft, Trash2, Edit, Lock, MapPin, Phone, Layers, FileSpreadsheet, BadgeCheck, Crosshair, Plus, Minus, Upload, Eye } from 'lucide-react';
 import { db, auth } from './firebase';
 import { collection, onSnapshot, doc, updateDoc, setDoc, getDoc, deleteDoc } from 'firebase/firestore';
 import { signInWithEmailAndPassword } from 'firebase/auth';
@@ -152,6 +152,35 @@ const addDaysToYMD = (ymd, deltaDays = 1) => {
   return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
 };
 
+// Helper: Kompres foto bukti transfer tambahan agar tetap tajam terbaca namun hemat kuota Firestore/API
+const compressTambahanImage = (file) =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Gagal membaca file gambar.'));
+    reader.onload = (ev) => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('File bukan gambar valid.'));
+      img.onload = () => {
+        const MAX_DIM = 1024;
+        const scale = Math.min(1, MAX_DIM / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+        let dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+        if (dataUrl.length > 260000) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.56);
+        }
+        resolve(dataUrl);
+      };
+      img.src = ev.target.result;
+    };
+    reader.readAsDataURL(file);
+  });
+
 export default function PromoDashboard({ onNavigate }) {
   const [currentDate, setCurrentDate] = useState(new Date());
   const [promoList, setPromoList] = useState([]);
@@ -193,6 +222,21 @@ export default function PromoDashboard({ onNavigate }) {
   const [showAddRangeBox, setShowAddRangeBox] = useState(false);
   const [addRangeForm, setAddRangeForm] = useState({ startDate: '', endDate: '' });
   const [isSavingEdit, setIsSavingEdit] = useState(false);
+
+  // Upload Tambahan Promo State (Banner / Spanduk / Titik / Lainnya mendadak -> otomatis masuk API sistem-rekap-tmr)
+  const [tambahanTargetPromo, setTambahanTargetPromo] = useState(null);
+  const [tambahanForm, setTambahanForm] = useState({
+    jenis: 'Banner Tambahan',
+    jumlahItem: '1',
+    jumlahHari: '1',
+    nominal: '',
+    tanggalTransfer: '',
+    keterangan: ''
+  });
+  const [tambahanPreviewUrl, setTambahanPreviewUrl] = useState('');
+  const [isSavingTambahan, setIsSavingTambahan] = useState(false);
+  const [previewTambahanBukti, setPreviewTambahanBukti] = useState(null); // { title, subtitle, src }
+  const [loadingTambahanBuktiId, setLoadingTambahanBuktiId] = useState(null);
 
   // Lock state
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
@@ -385,8 +429,11 @@ export default function PromoDashboard({ onNavigate }) {
         if (viewMode === 'promo') {
             return isPromoOnDate(promo, targetDateStr);
         } else {
-            if (!promo.tanggalTransfer) return false;
-            return promo.tanggalTransfer === targetDateStr;
+            if (promo.tanggalTransfer === targetDateStr) return true;
+            if (Array.isArray(promo.tambahanList) && promo.tambahanList.some((t) => t?.tanggalTransfer === targetDateStr)) {
+                return true;
+            }
+            return false;
         }
     });
   };
@@ -865,6 +912,155 @@ export default function PromoDashboard({ onNavigate }) {
     }
   };
 
+  // --- UPLOAD TAMBAHAN PROMO (Banner Tambahan / Spanduk / Titik / Lainnya) ---
+  const openTambahanModal = (promo) => {
+    const todayStr = addDaysToYMD('', 0);
+    setTambahanTargetPromo(promo);
+    setTambahanForm({
+      jenis: 'Banner Tambahan',
+      jumlahItem: '1',
+      jumlahHari: '1',
+      nominal: String(Number(tarif.hargaBanner) || 100000),
+      tanggalTransfer: todayStr,
+      keterangan: ''
+    });
+    setTambahanPreviewUrl('');
+  };
+
+  const handleTambahanFileChange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      alert('Hanya file gambar (JPG, PNG, WEBP) yang diperbolehkan.');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      alert('Ukuran file maksimal 15MB.');
+      e.target.value = '';
+      return;
+    }
+    try {
+      const compressed = await compressTambahanImage(file);
+      setTambahanPreviewUrl(compressed);
+    } catch (err) {
+      console.error(err);
+      alert('Gagal memproses gambar bukti transfer tambahan.');
+    }
+  };
+
+  const handleSaveTambahan = async (e) => {
+    e.preventDefault();
+    if (!tambahanTargetPromo) return;
+    const nominalNum = parseInt(String(tambahanForm.nominal || '').replace(/\D/g, ''), 10) || 0;
+    if (nominalNum <= 0) {
+      alert('Nominal transfer tambahan wajib diisi lebih dari 0.');
+      return;
+    }
+    if (!tambahanForm.tanggalTransfer) {
+      alert('Tanggal transfer tambahan wajib diisi agar bisa ditarik oleh sistem rekap.');
+      return;
+    }
+
+    setIsSavingTambahan(true);
+    try {
+      const tId = `tmb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const hasBukti = Boolean(tambahanPreviewUrl);
+
+      // 1. Simpan gambar bukti ke koleksi terpisah (aman dari batas 1MB dokumen promoList)
+      if (hasBukti) {
+        await setDoc(doc(db, 'promoTambahanBukti', `${tambahanTargetPromo.id}_${tId}`), {
+          promoId: tambahanTargetPromo.id,
+          tambahanId: tId,
+          buktiUrl: tambahanPreviewUrl,
+          uploadedAt: new Date().toISOString()
+        });
+      }
+
+      // 2. Tambahkan metadata tambahan ke array tambahanList pada dokumen promoList
+      const newEntry = {
+        id: tId,
+        jenis: tambahanForm.jenis || 'Banner Tambahan',
+        jumlahItem: Math.max(0, parseInt(tambahanForm.jumlahItem, 10) || 0),
+        jumlahHari: Math.max(1, parseInt(tambahanForm.jumlahHari, 10) || 1),
+        nominal: nominalNum,
+        tanggalTransfer: tambahanForm.tanggalTransfer,
+        keterangan: (tambahanForm.keterangan || '').trim(),
+        hasBukti,
+        status: 'Terverifikasi',
+        createdAt: new Date().toISOString()
+      };
+
+      const existingList = Array.isArray(tambahanTargetPromo.tambahanList)
+        ? tambahanTargetPromo.tambahanList
+        : [];
+      const updatedList = [...existingList, newEntry];
+
+      await updateDoc(doc(db, 'promoList', tambahanTargetPromo.id), {
+        tambahanList: updatedList,
+        updatedAt: new Date().toISOString()
+      });
+
+      if (selectedPromo && selectedPromo.id === tambahanTargetPromo.id) {
+        setSelectedPromo((prev) => (prev ? { ...prev, tambahanList: updatedList } : prev));
+      }
+      setTambahanTargetPromo(null);
+      setTambahanPreviewUrl('');
+    } catch (err) {
+      console.error('Gagal menyimpan upload tambahan promo:', err);
+      alert('Gagal menyimpan data tambahan promo: ' + (err.message || err));
+    } finally {
+      setIsSavingTambahan(false);
+    }
+  };
+
+  const handleViewTambahanBukti = async (promo, item) => {
+    if (!item?.hasBukti) return;
+    setLoadingTambahanBuktiId(item.id);
+    try {
+      const snap = await getDoc(doc(db, 'promoTambahanBukti', `${promo.id}_${item.id}`));
+      if (snap.exists() && snap.data()?.buktiUrl) {
+        setPreviewTambahanBukti({
+          title: `${item.jenis || 'Tambahan Promo'} — ${promo.namaPerusahaan || ''}`,
+          subtitle: `${formatRupiah(item.nominal)} • Tgl Transfer: ${item.tanggalTransfer || '-'}${item.keterangan ? ` • ${item.keterangan}` : ''}`,
+          src: snap.data().buktiUrl
+        });
+      } else {
+        alert('File bukti transfer tambahan tidak ditemukan.');
+      }
+    } catch (err) {
+      console.error('Gagal memuat bukti tambahan:', err);
+      alert('Gagal memuat bukti transfer tambahan.');
+    } finally {
+      setLoadingTambahanBuktiId(null);
+    }
+  };
+
+  const handleDeleteTambahan = async (promo, item) => {
+    if (!window.confirm(`Hapus catatan tambahan "${item.jenis}" (${formatRupiah(item.nominal)})?`)) return;
+    try {
+      const existingList = Array.isArray(promo.tambahanList) ? promo.tambahanList : [];
+      const updatedList = existingList.filter((x) => x.id !== item.id);
+      await updateDoc(doc(db, 'promoList', promo.id), {
+        tambahanList: updatedList,
+        updatedAt: new Date().toISOString()
+      });
+      if (item.hasBukti) {
+        try {
+          await deleteDoc(doc(db, 'promoTambahanBukti', `${promo.id}_${item.id}`));
+        } catch {
+          // Abaikan jika dokumen bukti sudah tidak ada
+        }
+      }
+      if (selectedPromo && selectedPromo.id === promo.id) {
+        setSelectedPromo((prev) => (prev ? { ...prev, tambahanList: updatedList } : prev));
+      }
+    } catch (err) {
+      console.error('Gagal menghapus tambahan promo:', err);
+      alert('Gagal menghapus data tambahan promo.');
+    }
+  };
+
   const renderSidebar = () => {
     const isSearchActive = Boolean(trimmedSearchQuery) && !selectedDate && !selectedPromo;
 
@@ -1082,6 +1278,67 @@ export default function PromoDashboard({ onNavigate }) {
                 </div>
               )}
 
+              {/* RIWAYAT UPLOAD TAMBAHAN PROMO (Banner / Spanduk / Titik Mendadak) */}
+              {Array.isArray(p?.tambahanList) && p.tambahanList.length > 0 && (
+                <div className="mb-4 bg-violet-50/70 border border-violet-200 rounded-xl p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-violet-900">
+                      Tambahan Promo ({p.tambahanList.length}) • Masuk API Rekap
+                    </span>
+                    <span className="text-[11px] font-black text-violet-800">
+                      +{formatRupiah(p.tambahanList.reduce((s, x) => s + (Number(x.nominal) || 0), 0))}
+                    </span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {p.tambahanList.map((item) => (
+                      <div
+                        key={item.id}
+                        className="bg-white border border-violet-200/80 rounded-lg p-2 flex items-start justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="font-black text-slate-900 leading-tight">
+                            {item.jenis}
+                            {Number(item.jumlahItem) > 0 && (
+                              <span className="text-violet-700"> ({item.jumlahItem} unit &times; {item.jumlahHari || 1} hr)</span>
+                            )}
+                          </div>
+                          <div className="text-[11px] font-bold text-emerald-700 mt-0.5">
+                            {formatRupiah(item.nominal)} &bull; <span className="text-slate-500">Tgl Tf: {item.tanggalTransfer || '-'}</span>
+                          </div>
+                          {item.keterangan && (
+                            <div className="text-[10px] font-semibold text-slate-500 mt-0.5 break-words">
+                              {item.keterangan}
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {item.hasBukti && (
+                            <button
+                              type="button"
+                              onClick={() => handleViewTambahanBukti(p, item)}
+                              disabled={loadingTambahanBuktiId === item.id}
+                              className="px-2 py-1 rounded-md bg-violet-100 hover:bg-violet-200 text-violet-900 text-[10px] font-black flex items-center gap-1 transition-all"
+                              title="Lihat bukti transfer tambahan"
+                            >
+                              {loadingTambahanBuktiId === item.id ? <Loader2 size={11} className="animate-spin" /> : <Eye size={11} />}
+                              Bukti
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteTambahan(p, item)}
+                            className="p-1 rounded-md text-rose-500 hover:bg-rose-50 hover:text-rose-700 transition-colors"
+                            title="Hapus tambahan ini"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="space-y-2 mt-4">
                 {/* Tombol Cek Lokasi di Peta */}
                 <button 
@@ -1115,6 +1372,16 @@ export default function PromoDashboard({ onNavigate }) {
                 >
                   <BadgeCheck size={16} className="text-emerald-400" />
                   Kartu Kru &amp; Tiket ({p?.kruTicket?.jumlahKru ? `${p.kruTicket.jumlahKru} Kru` : 'Atur'})
+                </button>
+
+                {/* Tombol Upload Tambahan Promo (Banner / Spanduk / Titik Mendadak -> Otomatis masuk API Rekap) */}
+                <button
+                  type="button"
+                  onClick={() => openTambahanModal(p)}
+                  className="w-full py-2.5 bg-violet-600 hover:bg-violet-700 text-white rounded-xl font-bold flex items-center justify-center gap-2 text-sm transition-all shadow-sm"
+                >
+                  <Upload size={16} />
+                  Upload Tambahan (Banner / Lainnya)
                 </button>
 
                 {p?.status !== 'Terverifikasi' && (
@@ -1250,6 +1517,237 @@ export default function PromoDashboard({ onNavigate }) {
           </form>
         </div>
       )}
+
+      {/* Preview Bukti Transfer Tambahan Promo Modal */}
+      {previewTambahanBukti && (
+        <div
+          onClick={() => setPreviewTambahanBukti(null)}
+          className="fixed inset-0 bg-black/75 backdrop-blur-sm z-[60] flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-3xl shadow-2xl max-w-xl w-full overflow-hidden animate-in fade-in zoom-in-95"
+          >
+            <div className="px-5 py-4 bg-violet-950 text-white flex items-start justify-between gap-3">
+              <div>
+                <h4 className="text-sm font-black">{previewTambahanBukti.title}</h4>
+                <p className="text-xs text-violet-200 font-semibold mt-0.5">{previewTambahanBukti.subtitle}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewTambahanBukti(null)}
+                className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white shrink-0"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-4 bg-slate-100 flex items-center justify-center max-h-[75vh] overflow-auto">
+              <img
+                src={previewTambahanBukti.src}
+                alt="Bukti Transfer Tambahan"
+                className="max-w-full max-h-[68vh] rounded-xl object-contain shadow-md"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Upload Tambahan Promo (Banner / Spanduk / Titik / Lainnya) */}
+      {tambahanTargetPromo && (() => {
+        const qtyItem = Math.max(0, parseInt(tambahanForm.jumlahItem, 10) || 0);
+        const qtyHari = Math.max(1, parseInt(tambahanForm.jumlahHari, 10) || 1);
+        const jenisLower = String(tambahanForm.jenis || '').toLowerCase();
+        const unitRate = jenisLower.includes('titik')
+          ? (Number(tarif.hargaTitik) || 1000000)
+          : (jenisLower.includes('banner') || jenisLower.includes('spanduk'))
+          ? (Number(tarif.hargaBanner) || 100000)
+          : 0;
+        const estAuto = unitRate > 0 && qtyItem > 0 ? unitRate * qtyItem * qtyHari : 0;
+
+        return (
+          <div className="fixed inset-0 bg-black/45 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+            <form
+              onSubmit={handleSaveTambahan}
+              className="bg-white p-5 sm:p-6 rounded-3xl shadow-xl max-w-lg w-full animate-in fade-in zoom-in-95 max-h-[92vh] overflow-y-auto space-y-4"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-lg font-black text-violet-950 flex items-center gap-2">
+                    <Upload className="text-violet-600" size={22} /> Upload Tambahan Promo
+                  </h3>
+                  <p className="text-xs font-bold text-slate-500 mt-0.5">
+                    {tambahanTargetPromo.namaPerusahaan} &bull; {tambahanTargetPromo.namaProduk}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTambahanTargetPromo(null)}
+                  className="text-slate-400 hover:bg-slate-100 p-2 rounded-xl transition-colors"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+
+              <div className="bg-violet-50 border border-violet-200 rounded-xl p-3 text-[11px] font-bold text-violet-900">
+                Data &amp; bukti transfer tambahan ini otomatis muncul sebagai transaksi tersendiri di <b>API Promo (`/api/promo`)</b> sesuai <b>Tanggal Transfer Tambahan</b> sehingga langsung terbaca oleh web <b>sistem-rekap-tmr</b>.
+              </div>
+
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-black text-slate-700 uppercase mb-1">Jenis Tambahan</label>
+                  <select
+                    value={tambahanForm.jenis}
+                    onChange={(e) => {
+                      const nextJenis = e.target.value;
+                      const nextLower = nextJenis.toLowerCase();
+                      const nextRate = nextLower.includes('titik')
+                        ? (Number(tarif.hargaTitik) || 1000000)
+                        : (nextLower.includes('banner') || nextLower.includes('spanduk'))
+                        ? (Number(tarif.hargaBanner) || 100000)
+                        : 0;
+                      const qItem = Math.max(0, parseInt(tambahanForm.jumlahItem, 10) || 0);
+                      const qHari = Math.max(1, parseInt(tambahanForm.jumlahHari, 10) || 1);
+                      setTambahanForm((prev) => ({
+                        ...prev,
+                        jenis: nextJenis,
+                        nominal: nextRate > 0 && qItem > 0 ? String(nextRate * qItem * qHari) : prev.nominal
+                      }));
+                    }}
+                    className="w-full border-2 border-slate-200 rounded-xl px-3.5 py-2.5 text-sm font-bold text-slate-900 focus:border-violet-500 outline-none bg-white"
+                  >
+                    <option value="Banner Tambahan">Banner Tambahan</option>
+                    <option value="Spanduk Tambahan">Spanduk Tambahan</option>
+                    <option value="Titik Tambahan">Titik Promo Tambahan</option>
+                    <option value="Listrik / Fasilitas Tambahan">Listrik / Fasilitas Tambahan</option>
+                    <option value="Tambahan Lainnya">Tambahan Promo Lainnya</option>
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-black text-slate-700 uppercase mb-1">Jumlah Unit / Buah</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={tambahanForm.jumlahItem}
+                      onChange={(e) => setTambahanForm({ ...tambahanForm, jumlahItem: e.target.value })}
+                      className="w-full border-2 border-slate-200 rounded-xl px-3.5 py-2 text-sm font-bold text-slate-900 focus:border-violet-500 outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-black text-slate-700 uppercase mb-1">Jumlah Hari</label>
+                    <input
+                      type="number"
+                      min="1"
+                      value={tambahanForm.jumlahHari}
+                      onChange={(e) => setTambahanForm({ ...tambahanForm, jumlahHari: e.target.value })}
+                      className="w-full border-2 border-slate-200 rounded-xl px-3.5 py-2 text-sm font-bold text-slate-900 focus:border-violet-500 outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-black text-slate-700 uppercase mb-1">Tanggal Transfer *</label>
+                    <input
+                      type="date"
+                      required
+                      value={tambahanForm.tanggalTransfer}
+                      onChange={(e) => setTambahanForm({ ...tambahanForm, tanggalTransfer: e.target.value })}
+                      className="w-full border-2 border-slate-200 rounded-xl px-3.5 py-2 text-sm font-bold text-slate-900 focus:border-violet-500 outline-none"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-xs font-black text-slate-700 uppercase">Nominal (Rp) *</label>
+                      {estAuto > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setTambahanForm((prev) => ({ ...prev, nominal: String(estAuto) }))}
+                          className="text-[10px] font-extrabold text-violet-700 hover:underline"
+                          title="Hitung otomatis sesuai tarif"
+                        >
+                          Est: {formatRupiah(estAuto)}
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="number"
+                      min="1"
+                      required
+                      value={tambahanForm.nominal}
+                      onChange={(e) => setTambahanForm({ ...tambahanForm, nominal: e.target.value })}
+                      placeholder="Contoh: 200000"
+                      className="w-full border-2 border-slate-200 rounded-xl px-3.5 py-2 text-sm font-black text-emerald-800 focus:border-violet-500 outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-black text-slate-700 uppercase mb-1">Keterangan / Catatan</label>
+                  <input
+                    type="text"
+                    value={tambahanForm.keterangan}
+                    onChange={(e) => setTambahanForm({ ...tambahanForm, keterangan: e.target.value })}
+                    placeholder="Contoh: Tambah 2 banner mendadak tgl 28-29 Des"
+                    className="w-full border-2 border-slate-200 rounded-xl px-3.5 py-2 text-sm font-bold text-slate-900 focus:border-violet-500 outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-black text-slate-700 uppercase mb-1">
+                    Upload Bukti Transfer Tambahan (JPG / PNG)
+                  </label>
+                  <label className="cursor-pointer flex flex-col items-center justify-center gap-2 border-2 border-dashed border-violet-300 hover:border-violet-500 bg-violet-50/40 rounded-2xl p-4 transition-all">
+                    {tambahanPreviewUrl ? (
+                      <div className="w-full space-y-2 text-center">
+                        <img
+                          src={tambahanPreviewUrl}
+                          alt="Preview Bukti Tambahan"
+                          className="max-h-44 mx-auto rounded-xl object-contain border border-violet-200 bg-white"
+                        />
+                        <span className="inline-block text-[11px] font-extrabold text-violet-700 underline">
+                          Klik untuk ganti gambar bukti transfer
+                        </span>
+                      </div>
+                    ) : (
+                      <>
+                        <Upload size={24} className="text-violet-500" />
+                        <span className="text-xs font-bold text-violet-900">Klik untuk pilih / upload foto bukti transfer</span>
+                        <span className="text-[10px] font-semibold text-slate-500">Otomatis dikompres ringan &amp; aman untuk API Rekap</span>
+                      </>
+                    )}
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={handleTambahanFileChange}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setTambahanTargetPromo(null)}
+                  className="px-4 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm transition-all"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingTambahan}
+                  className="flex-1 py-3 bg-violet-600 hover:bg-violet-700 text-white rounded-xl font-black text-sm flex items-center justify-center gap-2 shadow-md transition-all"
+                >
+                  {isSavingTambahan ? <Loader2 size={18} className="animate-spin" /> : <Save size={18} />}
+                  Simpan Tambahan Promo
+                </button>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
 
       {/* Settings Modal */}
       {showSettings && (

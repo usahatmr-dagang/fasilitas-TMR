@@ -113,10 +113,33 @@ function transformPromoDoc(doc, baseOrigin) {
     const nominalNumeric = d.jumlahTransferNumeric || (typeof d.jumlahTransfer === 'string' ? Number(d.jumlahTransfer.replace(/[^0-9]/g, '')) : Number(d.jumlahTransfer)) || Number(d.totalBiaya || 0) || 0;
     const tgl = normalizeDate(d.tanggalTransfer || d.tanggal_transfer || d.createdAt);
 
-    return {
+    // Strip any accidental raw base64 inside tambahanList before returning in list JSON
+    const rawTambahanList = Array.isArray(d.tambahanList) ? d.tambahanList : [];
+    const safeTambahanList = rawTambahanList.map((t) => {
+        const cleanItem = stripRawBase64Fields(t);
+        const hasBukti = Boolean(t?.hasBukti || t?.buktiUrl);
+        return {
+            ...cleanItem,
+            hasBukti,
+            buktiTransferUrl: hasBukti
+                ? `${baseOrigin}/api/promo?buktiId=${encodeURIComponent(doc.id)}&tambahanId=${encodeURIComponent(t.id)}`
+                : null
+        };
+    });
+
+    const baseTanggalEvent = d.tanggalPromo || d.tanggalEvent || (Array.isArray(d.selectedDates) ? d.selectedDates.map(s => typeof s === 'object' ? s.date : s).join(', ') : '-');
+
+    const rows = [];
+
+    // Transaksi Utama Promo (100% mempertahankan struktur, ID, dan field yang sudah berjalan)
+    rows.push({
         ...cleanDoc,
+        tambahanList: safeTambahanList,
+        hasTambahan: safeTambahanList.length > 0,
+        tambahanCount: safeTambahanList.length,
         id: doc.id,
         docId: doc.id,
+        isTambahan: false,
         source: 'Promo',
         tipe_transaksi: 'Promo & Event',
         kategori: 'Promo Penjualan Produk',
@@ -124,7 +147,7 @@ function transformPromoDoc(doc, baseOrigin) {
         namaPerusahaan: d.namaPerusahaan || '-',
         pic_rombongan: d.namaPenandaTangan || '-',
         namaProduk: d.namaProduk || '-',
-        tanggalEvent: d.tanggalPromo || d.tanggalEvent || (Array.isArray(d.selectedDates) ? d.selectedDates.map(s => typeof s === 'object' ? s.date : s).join(', ') : '-'),
+        tanggalEvent: baseTanggalEvent,
         jumlahHari: Number(d.jumlahHari) || (Array.isArray(d.selectedDates) ? d.selectedDates.length : 1),
         jumlahTitik: Number(d.jumlahTitik) || (d.titik ? Number(d.titik) : 1),
         jumlahBanner: Number(d.jumlahBanner) || Number(d.banner) || 0,
@@ -140,7 +163,59 @@ function transformPromoDoc(doc, baseOrigin) {
         buktiTransferDocUrl: d.buktiTransferDocUrl || d.pksDriveUrl || null,
         status_pembayaran: d.status || 'Menunggu Verifikasi',
         keterangan: d.keterangan || d.catatan || ''
-    };
+    });
+
+    // Transaksi Tambahan Promo (mis. Banner Tambahan / Spanduk / Titik Tambahan mendadak)
+    // Diterbitkan sebagai baris transaksi tersendiri agar sistem-rekap-tmr otomatis menarik & merekon sesuai tanggal transfer tambahannya
+    safeTambahanList.forEach((t, idx) => {
+        const tId = t.id || `extra_${idx + 1}`;
+        const tNominal = Number(t.nominal) || 0;
+        const tTgl = normalizeDate(t.tanggalTransfer || t.createdAt) || tgl;
+        const jenisLabel = t.jenis || 'Tambahan Promo';
+        const jenisLower = String(jenisLabel).toLowerCase();
+        const itemCount = Number(t.jumlahItem) || 0;
+        const tHari = Number(t.jumlahHari) || 1;
+        const tBuktiUrl = t.hasBukti
+            ? `${baseOrigin}/api/promo?buktiId=${encodeURIComponent(doc.id)}&tambahanId=${encodeURIComponent(tId)}`
+            : null;
+        const detailNote = t.keterangan ? ` - ${t.keterangan}` : '';
+        const qtyNote = itemCount > 0 ? ` (${itemCount} unit × ${tHari} hr)` : '';
+
+        rows.push({
+            ...cleanDoc,
+            tambahanList: undefined,
+            id: `${doc.id}_tambahan_${tId}`,
+            docId: doc.id,
+            tambahanId: tId,
+            isTambahan: true,
+            jenisTambahan: jenisLabel,
+            source: 'Promo',
+            tipe_transaksi: 'Tambahan Promo',
+            kategori: jenisLabel,
+            nama_penyewa: d.namaPerusahaan || d.namaPenandaTangan || '-',
+            namaPerusahaan: d.namaPerusahaan || '-',
+            pic_rombongan: d.namaPenandaTangan || '-',
+            namaProduk: d.namaProduk || '-',
+            tanggalEvent: baseTanggalEvent,
+            jumlahHari: tHari,
+            jumlahTitik: jenisLower.includes('titik') ? itemCount : 0,
+            jumlahBanner: jenisLower.includes('banner') ? itemCount : 0,
+            jumlahSpanduk: jenisLower.includes('spanduk') ? itemCount : 0,
+            lokasi_sewa: `Tambahan Promo: ${jenisLabel}${qtyNote}`,
+            keterangan_transaksi: `Tambahan ${jenisLabel}: ${d.namaProduk || '-'} (${d.namaPerusahaan || '-'})${detailNote}`,
+            jumlahTransfer: tNominal,
+            jumlahTransferNumeric: tNominal,
+            tanggal_transfer: tTgl,
+            tanggalTransfer: tTgl,
+            bukti_transfer: tBuktiUrl,
+            buktiTransferUrl: tBuktiUrl,
+            buktiTransferDocUrl: tBuktiUrl,
+            status_pembayaran: t.status || d.status || 'Terverifikasi',
+            keterangan: t.keterangan || jenisLabel
+        });
+    });
+
+    return rows;
 }
 
 export default async function handler(req, res) {
@@ -160,9 +235,30 @@ export default async function handler(req, res) {
         // Login sebagai "Sistem API" agar lolos dari Firebase Rules (request.auth != null)
         await ensureApiAuth();
 
-        // Mode On-Demand: Sajikan 1 file bukti transfer promo saja saat tombol "Lihat Bukti" dibuka
+        // Mode On-Demand: Sajikan 1 file bukti transfer promo (utama atau tambahan) saat tombol "Lihat Bukti" dibuka
         if (req.query.buktiId) {
             const targetId = String(req.query.buktiId).trim();
+            const tambahanId = req.query.tambahanId ? String(req.query.tambahanId).trim() : '';
+
+            // Jika meminta bukti transfer TAMBAHAN promo
+            if (tambahanId) {
+                const extraBuktiSnap = await getDoc(firestoreDoc(db, 'promoTambahanBukti', `${targetId}_${tambahanId}`));
+                if (extraBuktiSnap.exists() && extraBuktiSnap.data()?.buktiUrl) {
+                    const safeName = `bukti_promo_tambahan_${String(targetId).replace(/[^a-zA-Z0-9_-]/g, '')}_${String(tambahanId).replace(/[^a-zA-Z0-9_-]/g, '')}`;
+                    return serveBase64OrRedirect(res, extraBuktiSnap.data().buktiUrl, safeName);
+                }
+                // Fallback jika bukti tersimpan langsung di array tambahanList
+                const parentSnap = await getDoc(firestoreDoc(db, 'promoList', targetId));
+                if (parentSnap.exists()) {
+                    const extraItem = (parentSnap.data()?.tambahanList || []).find((x) => x.id === tambahanId);
+                    if (extraItem?.buktiUrl) {
+                        const safeName = `bukti_promo_tambahan_${String(targetId).replace(/[^a-zA-Z0-9_-]/g, '')}`;
+                        return serveBase64OrRedirect(res, extraItem.buktiUrl, safeName);
+                    }
+                }
+                return res.status(404).json({ success: false, message: 'Bukti transfer tambahan promo tidak ditemukan' });
+            }
+
             const snap = await getDoc(firestoreDoc(db, 'promoList', targetId));
             if (!snap.exists()) {
                 return res.status(404).json({ success: false, message: 'Data promo tidak ditemukan' });
@@ -184,7 +280,7 @@ export default async function handler(req, res) {
         
         const dateFilter = req.query.date ? normalizeDate(req.query.date) : null;
 
-        let data = querySnapshot.docs.map(doc => transformPromoDoc(doc, baseOrigin)).filter(Boolean);
+        let data = querySnapshot.docs.flatMap(doc => transformPromoDoc(doc, baseOrigin)).filter(Boolean);
 
         if (dateFilter && dateFilter !== 'semua' && dateFilter !== 'all') {
             data = data.filter(item => item.tanggalTransfer === dateFilter);
