@@ -1345,9 +1345,23 @@ export default function PromoDashboard({ onNavigate }) {
 
               {viewMode === 'transfer' && p?.buktiTransferUrl && (
                 <div className="mb-4">
-                  <a href={p.buktiTransferUrl} target="_blank" rel="noreferrer" className="block rounded-xl overflow-hidden border border-slate-200 hover:shadow-sm">
-                    <div className="h-24 bg-cover bg-center" style={{backgroundImage: `url(${p.buktiTransferUrl})`}}></div>
-                  </a>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPreviewTambahanBukti({
+                        title: `Bukti Transfer — ${p.namaPerusahaan || '-'}`,
+                        subtitle: `${p.namaProduk || '-'} • Rp ${p.jumlahTransfer || 0} • Tgl Transfer: ${p.tanggalTransfer || '-'}`,
+                        src: p.buktiTransferUrl
+                      })
+                    }
+                    className="w-full block rounded-xl overflow-hidden border border-slate-200 hover:shadow-md hover:border-emerald-400 transition-all relative group text-left"
+                    title="Klik untuk memperbesar gambar bukti transfer"
+                  >
+                    <div className="h-28 bg-cover bg-center" style={{backgroundImage: `url(${p.buktiTransferUrl})`}}></div>
+                    <span className="absolute bottom-2 right-2 bg-slate-900/75 text-white text-[10px] font-black px-2 py-1 rounded-lg flex items-center gap-1">
+                      <Eye size={11} /> Lihat Bukti
+                    </span>
+                  </button>
                 </div>
               )}
 
